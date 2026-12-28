@@ -5,6 +5,7 @@ stall sale into a paid Zoho invoice for that location. Every step is safe to rep
 before creating an invoice the POS looks for one with the same receipt reference.
 """
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -20,7 +21,8 @@ INDIA_ACCOUNTS = "https://accounts.zoho.in"
 INDIA_API = "https://www.zohoapis.in"
 DEFAULT_PAYMENT_MODES = {"Cash": "Cash", "UPI": "Bank Transfer", "Card": "Credit Card"}
 FINISHED = ("paid", "skipped")
-MAX_ATTEMPTS = 6
+ALERT_ATTEMPTS = 6      # after this many failed tries a sale is shown to the admin; it is still retried
+RETRY_LIMIT = 30 * 60   # longest wait between tries, in seconds
 BULK_SIZE = 50          # items read with one API call
 LIMIT_PAUSE = 30 * 60   # seconds without API calls after Zoho's daily limit is reached
 APPS = {"books": ("Zoho Books", "/books/v3"), "inventory": ("Zoho Inventory", "/inventory/v1")}
@@ -29,9 +31,13 @@ FULL_READ_ITEMS = 1000  # with Zoho Books, every stock check covers all items up
 
 
 class ZohoError(Exception):
-    def __init__(self, message, *, retry=True):
+    def __init__(self, message, *, retry=True, unreachable=False):
         self.retry = retry
+        self.unreachable = unreachable  # no answer at all, so other calls would fail too
         super().__init__(message)
+
+
+log = logging.getLogger("stallmate")
 
 
 class ZohoLimitError(ZohoError):
@@ -117,7 +123,7 @@ class ZohoClient:
         })
         data = self.send(urllib.request.Request(self.config["accounts_url"] + "/oauth/v2/token?" + query, method="POST"))
         if "access_token" not in data:
-            raise ZohoError("Zoho sign-in failed: " + str(data.get("error", "no access token")), retry=False)
+            raise ZohoError("Zoho sign-in failed: " + str(data.get("error", "no access token")))
         self.token = data["access_token"]
         self.token_expires = time.monotonic() + int(data.get("expires_in", 3600)) - 120
         return self.token
@@ -144,7 +150,7 @@ class ZohoClient:
                 self.token = None
             raise ZohoError(f"Zoho: {message}", retry=retry) from None
         except (urllib.error.URLError, TimeoutError, OSError) as error:
-            raise ZohoError(f"Zoho unreachable: {error}") from None
+            raise ZohoError(f"Zoho unreachable: {error}", unreachable=True) from None
 
     def call(self, method, path, params=None, body=None):
         app = self.config.get("app", "inventory")
@@ -182,6 +188,8 @@ class ZohoClient:
         located = False
         for start in range(0, len(item_ids), BULK_SIZE):
             batch = [str(item_id) for item_id in item_ids[start:start + BULK_SIZE]]
+            # Stock is as old as the moment it was asked for: a sale sent while Zoho answers may not be in it.
+            asked = now()
             try:
                 found = self.call("GET", "/itemdetails", {"item_ids": ",".join(batch)}).get("items", [])
             except ZohoError as error:
@@ -195,7 +203,11 @@ class ZohoClient:
                 raise ZohoError(f"{APPS[self.config.get('app', 'inventory')][0]} did not give stock for each location. "
                                 "Check that stock tracking and locations are turned on.", retry=False)
             for item_id in batch:
-                yield details.get(item_id) or self.call("GET", f"/items/{item_id}")["item"]
+                item = details.get(item_id)
+                if not item:
+                    asked = now()
+                    item = self.call("GET", f"/items/{item_id}")["item"]
+                yield {**item, "asked": asked}
 
 
 def paise(value):
@@ -208,6 +220,12 @@ def gst_percentage(item):
         return float(item["tax_percentage"])
     rates = {tax.get("tax_specification"): float(tax.get("tax_percentage") or 0) for tax in item.get("item_tax_preferences") or []}
     return rates.get("intra") or rates.get("inter") or 0
+
+
+def sellable(location):
+    """Units that can be sold at a Zoho location: on hand, less those already promised to other orders."""
+    counts = [location.get("location_stock_on_hand") or 0, location.get("location_available_for_sale_stock")]
+    return int(min(float(count) for count in counts if count not in (None, "")))
 
 
 def rupees(amount):
@@ -225,6 +243,7 @@ class ZohoSync:
         self.stop = threading.Event()
         self.full_refresh = threading.Event()
         self.transfer_lock = threading.Lock()
+        self.outage = False
         self.status = {"catalog": None, "catalog_error": None, "refreshing": False}
         with ledger.connect() as db:
             db.executescript("""
@@ -260,7 +279,16 @@ class ZohoSync:
                 db.execute("DELETE FROM meta WHERE key IN ('zoho_full_read', 'zoho_locations')")
                 if old[0].split(":")[0] != config["organization_id"]:
                     db.execute("DELETE FROM barcodes")
-                    db.execute("DELETE FROM meta WHERE key='zoho_since'")
+                # Sales not yet sent belong to the old place. Never drop them: list them for the admin.
+                since = db.execute("SELECT value FROM meta WHERE key='zoho_since'").fetchone()
+                for sale_id, payload in db.execute("""
+                    SELECT s.id, s.payload FROM sales s LEFT JOIN zoho_sales z ON z.sale_id = s.id
+                    WHERE COALESCE(z.state, 'pending') NOT IN ('paid', 'skipped', 'review', 'error')
+                """).fetchall():
+                    if since and json.loads(payload)["time"] >= since[0]:
+                        db.execute("INSERT OR IGNORE INTO zoho_sales (sale_id, state) VALUES (?, 'pending')", (sale_id,))
+                        db.execute("UPDATE zoho_sales SET state='error', next_try=?, message=? WHERE sale_id=?", (float("inf"), (
+                            "Made before the Zoho organisation or location was changed. Enter it in Zoho by hand, then mark it as entered."), sale_id))
             db.execute("INSERT OR REPLACE INTO meta VALUES ('zoho_target', ?)", (target,))
             # Only sales made after Zoho was connected go to Zoho; older ones were never in its stock.
             db.execute("INSERT OR IGNORE INTO meta VALUES ('zoho_since', ?)", (now(),))
@@ -309,15 +337,22 @@ class ZohoSync:
                 self.save_item(item)
             if full:
                 with self.ledger.connect() as db:
-                    db.execute(f"UPDATE zoho_items SET active=0 WHERE item_id NOT IN ({','.join('?' * len(ids))})", ids)
+                    db.execute(f"DELETE FROM zoho_items WHERE item_id NOT IN ({','.join('?' * len(ids))})", ids)
                     db.execute("INSERT OR REPLACE INTO meta VALUES ('zoho_full_read', ?)", (now(),))
+            if full:
+                log.info("Zoho stock read: %d products, %d with stock at the stall.", len(ids), self.count_active())
             self.status.update(catalog=now(), catalog_error=None)
         except ZohoPausedError:
             pass  # read again after resuming
         except ZohoError as error:
             self.status["catalog_error"] = str(error)
+            log.warning("Zoho stock not read: %s", error)
         finally:
             self.status["refreshing"] = False
+
+    def count_active(self):
+        with self.ledger.connect() as db:
+            return db.execute("SELECT COUNT(*) FROM zoho_items WHERE active=1").fetchone()[0]
 
     def save_item(self, item):
         """Store an item from GET /items/{id}, with its stock at every location.
@@ -328,8 +363,7 @@ class ZohoSync:
             with self.ledger.connect() as db:
                 db.execute("DELETE FROM zoho_items WHERE item_id=?", (str(item["item_id"]),))
             return False
-        locations = {str(loc.get("location_id")): int(float(loc.get("location_stock_on_hand") or 0))
-                     for loc in item.get("locations", [])}
+        locations = {str(loc.get("location_id")): sellable(loc) for loc in item.get("locations", [])}
         quantity = locations.get(str(self.config["location_id"]), 0)
         price = paise(item.get("rate"))
         if not self.config["prices_include_gst"]:
@@ -342,8 +376,9 @@ class ZohoSync:
                 ON CONFLICT(item_id) DO UPDATE SET name=excluded.name, sku=excluded.sku, price=excluded.price,
                     stock=excluded.stock, barcode=excluded.barcode, checked=excluded.checked, active=excluded.active,
                     locations=excluded.locations, zoho_name=excluded.zoho_name
+                WHERE excluded.checked >= zoho_items.checked
             """, (str(item["item_id"]), display_name(item["name"], self.config["item_name_prefix"])[:120],
-                  item["sku"][:80], price, quantity, barcode, now(), int(quantity > 0), json.dumps(locations), item["name"][:200]))
+                  item["sku"][:80], price, quantity, barcode, item.get("asked") or now(), int(quantity > 0), json.dumps(locations), item["name"][:200]))
         return True
 
     def uncounted(self):
@@ -352,10 +387,13 @@ class ZohoSync:
         result = {}
         with self.ledger.connect() as db:
             since, = db.execute("SELECT value FROM meta WHERE key='zoho_since'").fetchone()
+            # Sales sent before the oldest stock reading are in every reading, so they need not be opened.
+            oldest, = db.execute("SELECT COALESCE(MIN(checked), '') FROM zoho_items").fetchone()
+            first_day = (datetime.fromisoformat(since).astimezone(INDIA) - timedelta(days=1)).date().isoformat()
             rows = db.execute("""
                 SELECT s.payload, z.posted FROM sales s LEFT JOIN zoho_sales z ON z.sale_id = s.id
-                WHERE COALESCE(z.state, 'pending') != 'skipped'
-            """).fetchall()
+                WHERE COALESCE(z.state, 'pending') != 'skipped' AND (z.posted IS NULL OR z.posted > ?) AND s.day >= ?
+            """, (oldest, first_day)).fetchall()
         for payload, posted in rows:
             sale = json.loads(payload)
             if sale["time"] < since:
@@ -712,6 +750,7 @@ class ZohoSync:
                 return
             try:
                 self.post_sale(sale)
+                self.hurry_retries()
             except ZohoPausedError:
                 return  # sales stay as they are and carry on after resuming
             except ZohoLimitError as error:
@@ -719,11 +758,22 @@ class ZohoSync:
                 self.record(sale["id"], state="retrying", message=str(error), next_try=error.until)
             except ZohoError as error:
                 attempts = self.record(sale["id"])["attempts"] + 1
-                give_up = not error.retry or attempts >= MAX_ATTEMPTS
-                self.record(sale["id"], state="error" if give_up else "retrying", message=str(error), attempts=attempts,
-                            next_try=float("inf") if give_up else time.time() + min(60 * 2 ** attempts, 3600))
+                # An outage ends by itself, so keep trying; only a refusal by Zoho needs a person.
+                self.record(sale["id"], state="retrying" if error.retry else "error", message=str(error), attempts=attempts,
+                            next_try=time.time() + min(60 * 2 ** min(attempts, 10), RETRY_LIMIT) if error.retry else float("inf"))
+                if error.unreachable:
+                    self.outage = True
+                    return
             except (KeyError, ValueError, TypeError) as error:
                 self.record(sale["id"], state="error", message=f"Unexpected Zoho reply ({error}).", next_try=float("inf"))
+
+    def hurry_retries(self):
+        """Zoho answers again: send what waited during the outage now, not at its next turn."""
+        if self.outage:
+            self.outage = False
+            with self.ledger.connect() as db:
+                db.execute("UPDATE zoho_sales SET next_try=0 WHERE state='retrying'")
+            self.wake.set()
 
     def retry(self, sale_id):
         self.record(sale_id, state="pending", attempts=0, next_try=0, message=None)
@@ -731,7 +781,10 @@ class ZohoSync:
         self.wake.set()
 
     def mark_checked(self, sale_id):
-        self.record(sale_id, state="paid", message="Total difference checked by admin.")
+        """The admin checked the total, or entered the sale in Zoho by hand."""
+        self.record(sale_id, state="paid", message="Checked by admin.")
+        with self.ledger.connect() as db:
+            db.execute("UPDATE zoho_sales SET posted=? WHERE sale_id=? AND posted IS NULL", (now(), sale_id))
 
     def statuses(self, sale_ids):
         if not sale_ids:
@@ -746,11 +799,12 @@ class ZohoSync:
         with self.ledger.connect() as db:
             counts = dict(db.execute("SELECT state, COUNT(*) FROM zoho_sales GROUP BY state").fetchall())
             later = db.execute("SELECT COUNT(*) FROM zoho_sales WHERE state='retrying' AND next_try > ?", (time.time(),)).fetchone()[0]
+            stuck = db.execute("SELECT COUNT(*) FROM zoho_sales WHERE state='retrying' AND attempts >= ?", (ALERT_ATTEMPTS,)).fetchone()[0]
         waiting = len(self.queue()) + later
         return {
             "connected": True, "catalog": self.status["catalog"], "catalogError": self.status["catalog_error"],
             "refreshing": self.status["refreshing"], "paused": self.paused, "waiting": waiting,
-            "attention": counts.get("error", 0) + counts.get("review", 0), "posted": counts.get("paid", 0),
+            "attention": counts.get("error", 0) + counts.get("review", 0) + stuck, "posted": counts.get("paid", 0),
         }
 
     # ---- background worker ---------------------------------------------------------------
@@ -874,6 +928,11 @@ class ZohoConnector:
                 "location": config.get("location_name") or config.get("location_id"),
                 "customer": config.get("customer_name") or config.get("customer_id"),
                 "pricesIncludeGst": config.get("prices_include_gst", True)}
+
+    def moves(self, config):
+        """Whether these settings use another organisation or stall location than the saved ones."""
+        saved = self.saved()
+        return any(saved.get(key) and saved[key] != config[key] for key in ("organization_id", "location_id"))
 
     def client(self):
         if not self.draft:

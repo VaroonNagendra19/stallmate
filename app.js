@@ -32,20 +32,29 @@ let reportRequest = 0;
 let syncing = false;
 let zohoMode = false;
 let zohoPaused = false;
+let zohoAttention = 0;
 let zohoTransfers = false;
+const SESSION = 12 * 60 * 60 * 1000; // as long as a sign-in lasts on the server
+const CHECK_TIME = 8000; // how long to wait for the server's stock check before saving the sale on the device
 
-async function api(path, body) {
+async function api(path, body, wait) {
   const options = body === undefined ? {} : {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   };
-  const response = await fetch('/api/' + path, options);
+  if (wait) options.signal = AbortSignal.timeout(wait);
+  let response;
+  try {
+    response = await fetch('/api/' + path, options);
+  } catch {
+    throw Object.assign(new Error('The POS server cannot be reached. Check the internet connection.'), { offline: true });
+  }
   if (!response.headers.get('Content-Type')?.includes('application/json')) {
-    throw new Error('Start the POS with py server.py instead of the Python file server.');
+    throw new Error('The POS server gave no proper answer. Try again in a moment.');
   }
   const data = await response.json();
-  if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status, code: data.code });
   return data;
 }
 
@@ -65,6 +74,19 @@ function clearDashboard() {
   byId('summary').replaceChildren();
   byId('history').replaceChildren();
   byId('export').disabled = true;
+}
+
+// The signed-in user is kept on the device, so the POS can be reopened without a connection.
+const keepSession = next => transaction(data => {
+  if (next?.role) {
+    data.session = { role: next.role, id: next.id, name: next.name, until: Date.now() + SESSION };
+    delete data.signOut;
+  } else delete data.session;
+});
+// The server no longer accepts this sign-in.
+async function signedOut() {
+  setRole(null);
+  await keepSession(null);
 }
 
 function setRole(next) {
@@ -107,7 +129,7 @@ async function loadDashboard() {
     byId('export').disabled = false;
   } catch (error) {
     if (request !== reportRequest) return;
-    if (error.status === 401 || error.status === 403) setRole(null);
+    if (error.status === 401 || error.status === 403) await signedOut();
     throw error;
   }
 }
@@ -118,10 +140,20 @@ async function syncRegister() {
   try {
     const device = await transaction(data => { data.device ??= crypto.randomUUID(); });
     for (const sale of device.pending ?? []) {
-      await api('sales', { ...sale, device: device.device });
-      await transaction(data => { data.pending = data.pending.filter(item => item.id !== sale.id); });
+      // Refused sales wait for a person; one still being checked at the till is not sent twice.
+      if (sale.refused || sale.checking > Date.now() - 2 * CHECK_TIME) continue;
+      try {
+        await api('sales', { ...sale, device: device.device, check: false });
+        await transaction(data => { data.pending = data.pending.filter(item => item.id !== sale.id); });
+      } catch (error) {
+        if (![400, 409, 413, 422].includes(error.status)) throw error;
+        // Set this sale aside so that it does not hold up the others.
+        await transaction(data => { for (const item of data.pending) if (item.id === sale.id) item.refused = error.message; });
+      }
     }
     const catalog = await api('catalog');
+    zohoAttention = catalog.attention ?? 0;
+    await transaction(data => { data.maxDiscount = catalog.maxDiscount; });
     if (catalog.source === 'zoho') {
       // Zoho mode: every device shows the shared stall stock, less this device's sales not yet uploaded.
       await transaction(data => {
@@ -150,8 +182,9 @@ async function syncRegister() {
     updates.postMessage('changed');
     await refresh();
   } catch (error) {
-    if (error.status === 401) setRole(null);
+    if (error.status === 401) await signedOut();
     byId('notice').textContent = error.message + ' Any unuploaded sales remain saved on this device.';
+    await refresh();
   } finally {
     syncing = false;
   }
@@ -354,9 +387,12 @@ function renderBill() {
   if (!cart.size) byId('cart').append(element('p', 'No products yet. Tap a product or scan it to add it.', 'empty'));
   let discount;
   try { discount = paise(bill.elements.discount.value); } catch { discount = Infinity; }
+  const limit = role === 'cashier' ? state.maxDiscount ?? 100 : 100;
+  const tooMuch = discount <= subtotal && discount * 100 > subtotal * limit;
+  byId('discount-limit').textContent = tooMuch ? 'Cashiers can give a discount of up to ' + limit + '%.' : '';
   byId('subtotal').textContent = money(subtotal);
   byId('total').textContent = discount <= subtotal ? money(subtotal - discount) : '—';
-  bill.querySelector('[type=submit]').disabled = !cart.size || discount > subtotal;
+  bill.querySelector('[type=submit]').disabled = !cart.size || discount > subtotal || tooMuch;
   const units = [...cart.values()].reduce((sum, quantity) => sum + quantity, 0);
   byId('view-bill').hidden = !units;
   byId('view-bill-count').textContent = units + (units === 1 ? ' item' : ' items');
@@ -374,6 +410,7 @@ function noStallStock() {
 function updateTabs() {
   for (const tab of document.querySelectorAll('[data-admin]')) tab.hidden = role !== 'admin' || (tab.hasAttribute('data-zoho') && !zohoMode) || (tab.hasAttribute('data-transfers') && !zohoTransfers);
   for (const node of document.querySelectorAll('[data-admin-only]')) node.hidden = role !== 'admin';
+  byId('zoho-attention').textContent = zohoAttention || '';
   const current = document.querySelector('nav button[aria-pressed=true]');
   if (current?.hidden) selectView('checkout');
 }
@@ -425,7 +462,7 @@ async function loadZoho() {
   try {
     report = await api('zoho');
   } catch (error) {
-    if (error.status === 401 || error.status === 403) setRole(null);
+    if (error.status === 401 || error.status === 403) await signedOut();
     throw error;
   }
   if (!report.connected) return;
@@ -449,7 +486,7 @@ async function loadZoho() {
       element('p', problem.message ?? 'Unknown problem.'), element('small', 'Receipt ' + receiptNumber({ id: problem.saleId }) + (problem.invoice ? ' · Zoho ' + problem.invoice : '')));
     const controls = element('div', undefined, 'controls');
     if (problem.state === 'review') controls.append(button('Mark as checked', async () => { await api('zoho', { action: 'checked', saleId: problem.saleId }); await loadZoho(); }));
-    else controls.append(button('Try again', async () => { await api('zoho', { action: 'retry', saleId: problem.saleId }); byId('notice').textContent = 'Sending again to Zoho.'; await loadZoho(); }));
+    else controls.append(button('Entered by hand', async () => { if (!confirm('Mark this sale as entered in Zoho by hand? The POS will not send it.')) return; await api('zoho', { action: 'checked', saleId: problem.saleId }); await loadZoho(); }), button('Try again', async () => { await api('zoho', { action: 'retry', saleId: problem.saleId }); byId('notice').textContent = 'Sending again to Zoho.'; await loadZoho(); }));
     row.append(label, controls);
     return row;
   }));
@@ -566,6 +603,8 @@ function renderSales() {
     const label = element('div');
     const time = new Date(entry.time).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
     label.append(element('strong', entry.type + ' · ' + entry.payment + ' · ' + entry.cashier.name), element('small', time + (entry.customer ? ' · ' + customerText(entry) : '') + (zohoText ? ' · ' + zohoText : '')), element('small', entry.reference, 'reference'));
+    if (entry.type === 'Sale' && entry.uploadedBy) label.append(element('small', 'Uploaded by ' + entry.uploadedBy));
+    if (entry.type === 'Sale' && entry.flags) label.append(element('small', 'Check: ' + entry.flags.join('. ') + '.', 'low'));
     row.append(label, element('span', money(entry.total), entry.total < 0 ? 'amount low' : 'amount'));
     if (entry.type === 'Sale') row.append(button('Receipt', () => receipt(entry, true)));
     return row;
@@ -631,10 +670,33 @@ async function refresh() {
     zohoTransfers = !!state.transfers;
     updateTabs();
   }
+  updateTabs();
   renderCheckout();
   renderStock();
-  const pending = state.pending?.length ?? 0;
+  renderRefused();
+  const pending = state.pending?.filter(sale => !sale.refused).length ?? 0;
   byId('sync-status').textContent = pending ? pending + ' sale(s) waiting to sync' : '';
+}
+function renderRefused() {
+  const refused = state.pending?.filter(sale => sale.refused) ?? [];
+  byId('refused').hidden = !refused.length;
+  byId('refused-list').replaceChildren(...refused.map(sale => {
+    const row = element('article', undefined, 'row');
+    const label = element('div');
+    label.append(element('strong', money(sale.total) + ' · ' + sale.payment + ' · ' + new Date(sale.time).toLocaleString('en-IN')),
+      element('small', sale.items.map(item => item.quantity + ' × ' + item.name).join(', ')), element('small', receiptNumber(sale), 'reference'), element('small', sale.refused, 'low'));
+    const controls = element('div', undefined, 'controls');
+    controls.append(button('Try again', async () => {
+      await update(data => { for (const item of data.pending) if (item.id === sale.id) delete item.refused; });
+      await syncRegister();
+    }));
+    if (role === 'admin') controls.append(button('Remove', async () => {
+      if (!confirm('Remove this sale from the device? It will not be in the sales records. Write it down first.')) return;
+      await update(data => { data.pending = data.pending.filter(item => item.id !== sale.id); });
+    }));
+    row.append(label, controls);
+    return row;
+  }));
 }
 async function update(change) {
   await transaction(change);
@@ -675,6 +737,7 @@ async function openView(view) {
   if (view === 'zoho-sync') await loadZoho();
   if (view === 'move-stock') await loadTransfers();
   if (view === 'settings' || view === 'zoho-connect') await loadConnection();
+  if (view === 'settings' || view === 'discount-settings') await loadDiscount();
 }
 for (const link of document.querySelectorAll('[data-open]')) {
   link.addEventListener('click', () => run(async () => { if (role === 'admin') await openView(link.dataset.open); }));
@@ -689,6 +752,9 @@ byId('login-form').addEventListener('submit', event => {
     const data = await api('login', body);
     form.reset();
     toggleLoginName();
+    await keepSession(data);
+    // Ask the browser not to clear sales that are still waiting to be sent.
+    void navigator.storage?.persist?.();
     setRole(data);
     await syncRegister();
   });
@@ -714,7 +780,7 @@ byId('password-form').addEventListener('submit', async event => {
     status.textContent = 'Admin password saved. Other admin sessions must sign in again.';
   } catch (error) {
     if (error.status === 401 || error.status === 403) {
-      setRole(null);
+      await signedOut();
       byId('notice').textContent = error.message;
     } else {
       status.textContent = error.message;
@@ -725,8 +791,16 @@ byId('password-form').addEventListener('submit', async event => {
   }
 });
 byId('sign-out').addEventListener('click', () => run(async () => {
-  await api('logout', {});
-  setRole(null);
+  try {
+    await api('logout', {});
+    await signedOut();
+  } catch (error) {
+    if (!error.offline) throw error;
+    // The server is told as soon as it can be reached.
+    await signedOut();
+    await transaction(data => { data.signOut = true; });
+    byId('notice').textContent = 'Signed out on this device. Signing in again needs a connection.';
+  }
 }));
 byId('search').addEventListener('input', () => {
   searchZoho();
@@ -792,13 +866,18 @@ bill.addEventListener('submit', event => {
       const customer = customerDetails({ name: bill.elements.customerName.value, phone: bill.elements.customerPhone.value, email: bill.elements.customerEmail.value });
       if (customer) key.customer = customer;
       let sale;
+      // Online, the server checks the stock first, because another device may have sold the last one.
+      const check = zohoMode && navigator.onLine;
       await update(data => {
         data.pending ??= [];
+        data.device ??= crypto.randomUUID();
         // Products from other locations are copies, so a failed save leaves nothing half-deducted.
         const elsewhere = Array.from(cartSources.values(), product => ({ ...product }));
         addSale({ products: [...data.products, ...elsewhere], sales: data.pending }, cart, discount, payment, confirmed, key);
         sale = data.pending[0];
+        if (check) sale.checking = Date.now();
       });
+      if (check) await checkSale(sale);
       cart.clear();
       cartSources.clear();
       byId('search').value = '';
@@ -814,6 +893,28 @@ bill.addEventListener('submit', event => {
     }
   });
 });
+async function checkSale(sale) {
+  const forget = data => { data.pending = data.pending.filter(item => item.id !== sale.id); };
+  try {
+    await api('sales', { ...sale, device: state.device, check: true }, CHECK_TIME);
+    await update(forget);
+  } catch (error) {
+    if (error.code === 'review') {
+      // Nothing was recorded: put the stock back, show the latest figures and keep the bill open.
+      await update(data => {
+        forget(data);
+        for (const line of sale.items) {
+          const product = data.products.find(item => item.sku === line.sku);
+          if (product && !line.location) product.stock += line.quantity;
+        }
+      });
+      await syncRegister();
+      throw new Error('Sale not recorded. ' + error.message);
+    }
+    // No answer in time: the sale is safe on this device and is sent later. The receipt number stops a double entry.
+    await update(data => { for (const item of data.pending) if (item.id === sale.id) delete item.checking; });
+  }
+}
 byId('add-product').addEventListener('submit', event => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -915,7 +1016,7 @@ async function loadCashiers() {
   try {
     cashierList = await api('cashiers');
   } catch (error) {
-    if (error.status === 401 || error.status === 403) setRole(null);
+    if (error.status === 401 || error.status === 403) await signedOut();
     throw error;
   }
   if (role !== 'admin') return;
@@ -995,6 +1096,37 @@ byId('setup-form').addEventListener('submit', event => {
   });
 });
 
+// ---- Cashier discount limit and backup (admin) ----
+async function loadDiscount() {
+  // Held until the current value is known, so a late answer never replaces what was typed.
+  const input = byId('discount-form').elements.maxDiscount;
+  input.disabled = true;
+  const { maxDiscount } = await api('catalog');
+  input.disabled = false;
+  byId('discount-banner').textContent = maxDiscount === 100 ? 'No limit set' : 'Up to ' + maxDiscount + '% of the bill';
+  input.value = maxDiscount;
+}
+byId('discount-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const maxDiscount = event.currentTarget.elements.maxDiscount.valueAsNumber;
+  run(async () => {
+    await api('settings', { maxDiscount });
+    byId('notice').textContent = 'Saved. It applies on every device within a few seconds.';
+    await loadDiscount();
+  });
+});
+byId('download-backup').addEventListener('click', () => run(async () => {
+  const response = await fetch('/api/backup');
+  if (!response.ok) throw new Error((await response.json()).error);
+  const url = URL.createObjectURL(await response.blob());
+  const link = element('a');
+  link.href = url;
+  link.download = 'StallMate-backup-' + date(Date.now()) + '.sqlite3';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  byId('notice').textContent = 'Backup downloaded. Keep it private: it holds sales and customer details.';
+}));
+
 // ---- Connect Zoho Books (admin) ----
 const connectSteps = ['status', 'sign-in', 'organization', 'location', 'customer'];
 function showConnectStep(step) {
@@ -1025,7 +1157,7 @@ async function connectAction(action) {
   try {
     await action();
   } catch (error) {
-    if (error.status === 401 || error.status === 403) setRole(null);
+    if (error.status === 401 || error.status === 403) await signedOut();
     byId('connect-error').textContent = error.message;
   } finally {
     for (const item of buttons) item.disabled = false;
@@ -1086,7 +1218,13 @@ byId('connect-customer').addEventListener('submit', event => {
   event.preventDefault();
   const form = event.currentTarget;
   void connectAction(async () => {
-    await connectApi({ step: 'finish', location: byId('connect-location').elements.id.value, customer: form.elements.customer.value, pricesIncludeGst: form.elements.gst.value === 'yes' });
+    const settings = { step: 'finish', location: byId('connect-location').elements.id.value, customer: form.elements.customer.value, pricesIncludeGst: form.elements.gst.value === 'yes' };
+    try {
+      await connectApi(settings);
+    } catch (error) {
+      if (error.code !== 'waiting' || !confirm(error.message + ' Change it anyway?')) throw error;
+      await connectApi({ ...settings, leaveWaiting: true });
+    }
     showConnectStep('status');
     byId('notice').textContent = 'Zoho Books is connected. The first stock read can take a few minutes.';
     await loadConnection();
@@ -1106,7 +1244,7 @@ async function loadTransfers() {
   try {
     transferOptions = await api('transfers');
   } catch (error) {
-    if (error.status === 401 || error.status === 403) setRole(null);
+    if (error.status === 401 || error.status === 403) await signedOut();
     throw error;
   }
   const select = byId('transfer-location');
@@ -1267,7 +1405,22 @@ if ('serviceWorker' in navigator) {
 }
 await run(async () => {
   await refresh();
-  const session = await api('session');
+  let session;
+  try {
+    if (state.signOut) {
+      await api('logout', {});
+      await transaction(data => { delete data.signOut; });
+    }
+    session = await api('session');
+  } catch (error) {
+    const saved = state.session;
+    if (!error.offline || !saved || saved.until < Date.now()) throw error;
+    setRole(saved);
+    byId('notice').textContent = 'No connection. You can keep selling as ' + saved.name + '; sales are sent when the connection is back.';
+    return;
+  }
+  if (!session.role) await keepSession(null);
+  else if (state.session?.id !== session.id) await keepSession(session);
   setRole(session);
   showSetup(!!session.setup);
   void syncRegister();

@@ -151,6 +151,11 @@ tbody tr:last-child td{border-bottom:0}
 #manual-stock,#zoho-stock,#transfer-form{display:grid;gap:var(--gap)}
 .inactive strong{opacity:.6}
 .settings{max-width:32rem}
+.badge:not(:empty){margin-left:auto;padding:.05rem .5rem;border-radius:99px;background:var(--alert);color:#fff;font-size:.75rem}
+#discount-limit:empty{display:none}
+#refused{margin-bottom:1rem;border-color:var(--alert)}
+#refused .row{padding-block:.6rem}
+#refused small{display:block}
 .banners{display:grid;gap:.75rem;max-width:40rem}
 .banner{justify-content:flex-start;gap:1rem;padding:1.1rem 1.25rem;border-radius:var(--radius);text-align:left;white-space:normal}
 .banner .icon{width:1.6rem;height:1.6rem;color:var(--leaf)}

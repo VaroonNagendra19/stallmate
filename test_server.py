@@ -53,12 +53,12 @@ class PermissionsTest(unittest.TestCase):
         admin = self.sign_in("admin")
         cashier = self.sign_in("cashier")
         self.assertEqual(self.request("GET", "/api/session", cashier)[1], {"role": "cashier", "id": self.asha, "name": "Asha"})
-        body = {"currentPassword": "test-admin-pass", "newPassword": "a1"}
+        body = {"currentPassword": "test-admin-pass", "newPassword": "a1-longer"}
         self.assertEqual(self.request("POST", "/api/passwords", body=body)[0], 401)
         self.assertEqual(self.request("POST", "/api/passwords", cashier, body)[0], 403)
         self.assertEqual(self.request("POST", "/api/passwords", admin, {**body, "currentPassword": "wrong"})[0], 400)
         self.assertEqual(self.request("POST", "/api/passwords", admin, body)[0], 200)
-        self.assertEqual(self.request("POST", "/api/login", body={"role": "admin", "password": "a1"})[0], 200)
+        self.assertEqual(self.request("POST", "/api/login", body={"role": "admin", "password": "a1-longer"})[0], 200)
         self.assertEqual(self.request("GET", "/api/session", cashier)[1]["name"], "Asha")
         # Wrong name, wrong password and case-insensitive name.
         self.assertEqual(self.request("POST", "/api/login", body={"role": "cashier", "name": "Nobody", "password": "x"})[0], 401)
@@ -67,8 +67,8 @@ class PermissionsTest(unittest.TestCase):
         # Cashier management is admin-only.
         self.assertEqual(self.request("GET", "/api/cashiers", cashier)[0], 403)
         self.assertEqual(self.request("POST", "/api/cashiers", cashier, {"name": "Meena", "password": "m"})[0], 403)
-        self.assertEqual(self.request("POST", "/api/cashiers", admin, {"name": "asha", "password": "m"})[0], 409)
-        self.assertEqual(self.request("POST", "/api/cashiers", admin, {"name": "Meena", "password": "a1"})[0], 400)
+        self.assertEqual(self.request("POST", "/api/cashiers", admin, {"name": "asha", "password": "m-long"})[0], 409)
+        self.assertEqual(self.request("POST", "/api/cashiers", admin, {"name": "Meena", "password": "a1-longer"})[0], 400)
         status, created, _ = self.request("POST", "/api/cashiers", admin, {"name": "Meena", "password": "meena-pass"})
         self.assertEqual(status, 200)
         names = [c["name"] for c in self.request("GET", "/api/cashiers", admin)[1]]

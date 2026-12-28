@@ -1,0 +1,251 @@
+"""The checkout screen in a real browser, online and offline. Skipped when Playwright is not installed."""
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+import zoho
+from server import Ledger, POSServer
+from test_zoho import STALL, FakeZoho
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright = None
+
+ADMIN, CASHIER = "admin-pw-1", "asha-pw"
+READ = """() => new Promise(done => { const open = indexedDB.open('slowlife-stall-pos', 1); open.onsuccess = () => {
+  const get = open.result.transaction('register').objectStore('register').get('state'); get.onsuccess = () => done(get.result ?? {}); }; })"""
+WRITE = """change => new Promise(done => { const open = indexedDB.open('slowlife-stall-pos', 1); open.onsuccess = () => {
+  const tx = open.result.transaction('register', 'readwrite'); const store = tx.objectStore('register'); const get = store.get('state');
+  get.onsuccess = () => store.put({ ...get.result, ...change }, 'state'); tx.oncomplete = () => done(); }; })"""
+
+
+@unittest.skipUnless(sync_playwright, "needs playwright")
+class BrowserTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.play = sync_playwright().start()
+        cls.browser = cls.play.chromium.launch()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.browser.close()
+        cls.play.stop()
+
+    def setUp(self):
+        self.fake = FakeZoho()
+        self.fake.contacts.append({"contact_id": "80", "contact_name": "Counter Sales", "contact_type": "customer", "notes": ""})
+        threading.Thread(target=self.fake.serve_forever, daemon=True).start()
+        self.addCleanup(self.fake.server_close)
+        self.addCleanup(self.fake.shutdown)
+        self.addCleanup(setattr, zoho, "INDIA_ACCOUNTS", zoho.INDIA_ACCOUNTS)
+        zoho.INDIA_ACCOUNTS = f"http://127.0.0.1:{self.fake.server_port}"
+        files = tempfile.TemporaryDirectory()
+        self.addCleanup(files.cleanup)
+        folder = Path(files.name)
+        self.ledger = Ledger(folder / "ledger.sqlite3")
+        self.ledger.save_passwords({"admin": ADMIN})
+        self.ledger.add_cashier("Asha", CASHIER)
+        connector = zoho.ZohoConnector(folder / "zoho.json")
+        connector.sign_in("id", "secret", "good-code")
+        connector.organization("1")
+        connector.customers("Counter")
+        zoho.save_config(folder / "zoho.json", connector.config(STALL, "80", True))
+        self.sync = zoho.ZohoSync(zoho.load_config(folder / "zoho.json"), self.ledger)
+        self.sync.client.min_interval = 0
+        self.sync.refresh_catalog(True)
+        self.sync.start()
+        self.addCleanup(self.sync.finish)
+        self.server = POSServer(0, self.ledger, self.sync, zoho_config=folder / "zoho.json")
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/"
+        self.problems = []
+
+    def device(self, role="cashier"):
+        context = self.browser.new_context()
+        self.addCleanup(context.close)
+        page = context.new_page()
+        page.set_default_timeout(10_000)
+        page.on("pageerror", lambda error: self.problems.append(str(error)))
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.goto(self.url)
+        self.sign_in(page, role)
+        page.evaluate("navigator.serviceWorker.ready.then(() => true)")
+        page.wait_for_timeout(500)
+        return context, page
+
+    def sign_in(self, page, role="cashier"):
+        page.select_option("#login-form [name=role]", role)
+        if role == "cashier":
+            page.fill("#login-form [name=name]", "Asha")
+        page.fill("#login-form [name=password]", CASHIER if role == "cashier" else ADMIN)
+        page.click("#login-form .primary")
+        page.wait_for_selector(".product")
+
+    def add(self, page, name, times=1):
+        for _ in range(times):
+            page.click(f".product:has-text('{name}')")
+
+    def record(self, page):
+        page.click("#bill [type=submit]")
+        page.wait_for_selector("#receipt-dialog[open]")
+        page.click("#receipt-dialog form button >> nth=0")
+
+    def uploaded(self, page):
+        page.wait_for_selector("#sync-status:empty", state="attached", timeout=20_000)
+
+    def sales(self):
+        with self.ledger.connect() as db:
+            return db.execute("SELECT COUNT(*) FROM sales").fetchone()[0]
+
+    def test_online_sale_reaches_the_server_at_once(self):
+        _, page = self.device()
+        self.add(page, "Peppermint", 2)
+        self.record(page)
+        self.assertEqual(self.sales(), 1)
+        self.assertEqual(page.evaluate(READ)["pending"], [])
+        self.assertEqual(page.inner_text("#cart").strip(), "No products yet. Tap a product or scan it to add it.")
+        self.assertEqual(self.problems, [])
+
+    def test_offline_reopen_sell_and_catch_up(self):
+        context, page = self.device()
+        context.set_offline(True)
+        self.add(page, "Peppermint")
+        self.record(page)
+        page.reload()
+        page.wait_for_selector(".product")
+        self.assertIn("No connection", page.inner_text("#notice"))
+        self.assertEqual(page.inner_text("#session-label"), "Asha")
+        self.assertFalse(page.is_visible("nav button[data-view=sales]"))
+        self.add(page, "Peppermint")
+        self.record(page)
+        self.assertEqual(len(page.evaluate(READ)["pending"]), 2)
+        self.assertEqual(self.sales(), 0)
+        context.set_offline(False)
+        self.uploaded(page)
+        self.assertEqual(self.sales(), 2)
+        self.assertEqual(self.problems, [])
+
+    def test_offline_sign_out_is_final(self):
+        context, page = self.device()
+        context.set_offline(True)
+        page.click("#sign-out")
+        page.wait_for_selector("#login-form")
+        page.reload()
+        page.wait_for_selector("#login-form")
+        self.assertFalse(page.is_visible("#register"))
+        context.set_offline(False)
+        page.reload()
+        page.wait_for_timeout(1000)
+        self.assertFalse(page.is_visible("#register"))  # the old sign-in was ended on the server too
+        self.assertEqual(self.server.sessions, {})
+        self.sign_in(page)
+
+    def test_old_saved_sign_in_does_not_open_offline(self):
+        context, page = self.device()
+        page.evaluate(WRITE, {"session": {"role": "cashier", "id": "x", "name": "Asha", "until": 1}})
+        context.set_offline(True)
+        page.reload()
+        page.wait_for_selector("#login-form")
+        self.assertFalse(page.is_visible("#register"))
+
+    def test_last_unit_sold_on_another_device(self):
+        _, first = self.device()
+        _, second = self.device()
+        self.add(first, "Peppermint", 12)
+        self.add(second, "Peppermint", 12)
+        self.record(first)
+        second.click("#bill [type=submit]")
+        second.wait_for_selector("#notice:has-text('Sale not recorded')")
+        self.assertIn("Only 0 of Peppermint", second.inner_text("#notice"))
+        self.assertFalse(second.is_visible("#receipt-dialog"))
+        self.assertIn("Peppermint", second.inner_text("#cart"))
+        self.assertEqual(second.evaluate(READ)["pending"], [])
+        self.assertEqual(self.sales(), 1)
+
+    def test_server_down_saves_the_sale_on_the_device(self):
+        context, page = self.device()
+        context.route("**/api/sales", lambda route: route.abort())
+        self.add(page, "Peppermint")
+        self.record(page)
+        self.assertEqual(len(page.evaluate(READ)["pending"]), 1)
+        context.unroute("**/api/sales")
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        self.uploaded(page)
+        self.assertEqual(self.sales(), 1)
+
+    def test_lost_answer_records_the_sale_once(self):
+        context, page = self.device()
+
+        def lose(route):
+            route.fetch()
+            route.abort()
+        context.route("**/api/sales", lose)
+        self.add(page, "Peppermint")
+        self.record(page)
+        self.assertEqual((self.sales(), len(page.evaluate(READ)["pending"])), (1, 1))
+        context.unroute("**/api/sales")
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        self.uploaded(page)
+        self.assertEqual(self.sales(), 1)
+        self.sync.wake.set()
+        page.wait_for_timeout(1500)
+        self.assertEqual(len(self.fake.invoices), 1)
+
+    def test_refused_sale_is_set_aside_and_others_go_through(self):
+        context, page = self.device("admin")
+        line = {"sku": "PEP10", "name": "Peppermint Oil 10ml", "price": 35000, "quantity": 1, "zoho": "11", "net": 35000}
+        sale = {"id": "11111111-1111-4111-8111-111111111111", "time": page.evaluate("new Date().toISOString()"), "payment": "Cash", "discount": 0,
+                "subtotal": 35000, "total": 35000, "items": [line], "returns": []}
+        page.evaluate(WRITE, {"pending": [{**sale, "payment": "Cheque"}, {**sale, "id": "22222222-2222-4222-8222-222222222222"}]})
+        page.reload()
+        page.wait_for_selector("#refused:visible")
+        self.assertEqual(self.sales(), 1)
+        self.assertEqual(len(page.evaluate(READ)["pending"]), 1)
+        page.click("#refused button:has-text('Remove')")
+        page.wait_for_selector("#refused", state="hidden")
+        self.assertEqual(page.evaluate(READ)["pending"], [])
+
+    def test_settings_discount_limit_and_backup(self):
+        _, admin = self.device("admin")
+        admin.click("nav button[data-view=settings]")
+        admin.click(".banner[data-open=discount-settings]")
+        admin.fill("#discount-form [name=maxDiscount]", "10")
+        admin.click("#discount-form .primary")
+        admin.wait_for_selector("#notice:has-text('Saved')")
+        admin.click("#discount-settings .back")
+        admin.wait_for_selector("#discount-banner:has-text('10%')")
+        with admin.expect_download() as download:
+            admin.click("#download-backup")
+        self.assertTrue(Path(download.value.path()).read_bytes().startswith(b"SQLite format 3"))
+        _, cashier = self.device()
+        self.add(cashier, "Peppermint")
+        cashier.fill("#bill [name=discount]", "36")
+        self.assertTrue(cashier.is_disabled("#bill [type=submit]"))
+        self.assertIn("up to 10%", cashier.inner_text("#discount-limit"))
+        cashier.fill("#bill [name=discount]", "35")
+        self.record(cashier)
+        self.assertEqual(self.problems, [])
+
+    def test_admin_dashboard_return_and_notes(self):
+        _, page = self.device("admin")
+        self.add(page, "Peppermint", 2)
+        self.record(page)
+        page.click("nav button[data-view=sales]")
+        page.click("#history button:has-text('Receipt')")
+        page.click("#receipt button:has-text('Record a return')")
+        page.fill("#return-lines input", "1")
+        page.click("#return-form [type=submit]")
+        page.wait_for_selector("#history :text('Return')")
+        self.assertIn("350.00", page.inner_text("#summary"))
+        with page.expect_download() as download:
+            page.click("#export")
+        self.assertEqual(len(Path(download.value.path()).read_text().splitlines()), 3)
+        self.assertEqual(self.problems, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

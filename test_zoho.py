@@ -270,7 +270,7 @@ class ZohoSyncTest(unittest.TestCase):
         self.assertEqual(len(self.sync.catalog()), 2)
         sale = self.sell([{"sku": "PEP10", "name": "Peppermint", "price": 35000, "quantity": 1, "zoho": "11"}])
         self.fake.calls.clear()
-        for _ in range(zoho.MAX_ATTEMPTS + 1):
+        for _ in range(zoho.ALERT_ATTEMPTS + 1):
             self.sync.record(sale["id"], next_try=0)
             self.sync.post_pending()
         self.assertEqual(self.fake.calls, [])

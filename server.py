@@ -4,10 +4,12 @@ import getpass
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import closing
@@ -25,6 +27,8 @@ INDIA = timezone(timedelta(hours=5, minutes=30))
 SESSION_DURATION = 12 * 60 * 60
 ROLES = ("admin", "cashier")
 PASSWORD_ROUNDS = 600_000
+ADMIN_PASSWORD, CASHIER_PASSWORD = 8, 6  # shortest new passwords; older ones keep working
+CLOCK_AHEAD, CLOCK_BEHIND = timedelta(minutes=10), timedelta(days=31)  # sale times believed from a device
 STATIC = {
     "/": "index.html", "/index.html": "index.html", "/app.js": "app.js",
     "/register.js": "register.js", "/store.js": "store.js", "/scanner.js": "scanner.js",
@@ -42,8 +46,9 @@ MIME = {".js": "text/javascript", ".html": "text/html", ".css": "text/css", ".gz
 
 
 class ClientError(Exception):
-    def __init__(self, status, message):
+    def __init__(self, status, message, code=None):
         self.status = status
+        self.code = code
         super().__init__(message)
 
 
@@ -59,6 +64,10 @@ def password_hash(password, salt):
 def verify_password(password, stored):
     salt, digest = stored
     return hmac.compare_digest(password_hash(password, salt), digest)
+
+
+# Checked when no such account exists, so the reply takes as long as for a wrong password.
+NO_ACCOUNT = (b"stallmate", bytes(32))
 
 
 def uuid(value):
@@ -140,6 +149,7 @@ class Ledger:
                     id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
                     salt BLOB NOT NULL, digest BLOB NOT NULL, active INTEGER NOT NULL DEFAULT 1
                 );
+                CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """)
             # Older versions had one shared cashier password. Keep it working as a cashier named "Cashier".
             legacy = db.execute("SELECT salt, digest FROM credentials WHERE role='cashier'").fetchone()
@@ -160,12 +170,29 @@ class Ledger:
             return None
         part = target.with_suffix(".part")
         part.unlink(missing_ok=True)
-        with closing(self.connect()) as source, closing(sqlite3.connect(part)) as copy:
-            source.backup(copy)
+        self.copy_to(part)
         part.replace(target)
         for old in sorted(folder.glob("ledger-*.sqlite3"))[:-keep]:
             old.unlink()
         return target
+
+    def copy_to(self, path):
+        with closing(self.connect()) as source, closing(sqlite3.connect(path)) as copy:
+            source.backup(copy)
+
+    def max_discount(self):
+        """The largest discount a cashier may give, as a percentage of the bill."""
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM meta WHERE key='max_discount'").fetchone()
+        return int(row[0]) if row else 100
+
+    def set_max_discount(self, percent):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('max_discount', ?)", (str(percent),))
+
+    def has_sale(self, sale_id):
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM sales WHERE id=?", (sale_id,)).fetchone() is not None
 
     def credentials(self):
         with self.connect() as db:
@@ -215,8 +242,10 @@ class Ledger:
                 sale["id"], sale["device"], self.day(sale["time"]), payload,
             ))
             existing, = db.execute("SELECT payload FROM sales WHERE id=?", (sale["id"],)).fetchone()
-            # A queued sale can be re-sent after another cashier signs in, so compare without the cashier stamp.
-            unstamped = lambda record: {key: value for key, value in record.items() if key != "cashier"}
+            # A queued sale can be re-sent after another cashier signs in, so compare without what the server added.
+            added = ("cashier", "uploadedBy", "flags", "deviceTime")
+            unstamped = lambda record: {**{key: value for key, value in record.items() if key not in added},
+                                        "time": record.get("deviceTime", record["time"])}
             if unstamped(json.loads(existing)) != unstamped(sale):
                 raise ClientError(409, "Receipt ID already belongs to another sale.")
 
@@ -284,12 +313,14 @@ class Ledger:
 
 
 class POSServer(ThreadingHTTPServer):
-    def __init__(self, port, ledger, zoho_sync=None, *, host="127.0.0.1", setup_code=None, zoho_config=None):
+    def __init__(self, port, ledger, zoho_sync=None, *, host="127.0.0.1", setup_code=None, zoho_config=None, trust_proxy=False):
         super().__init__((host, port), Handler)
         self.setup_code = setup_code
         self.zoho_config = zoho_config
         self.connector = zoho.ZohoConnector(zoho_config) if zoho_config else None
         self.connecting = threading.Lock()
+        self.selling = threading.Lock()  # stock is checked and the sale recorded as one step
+        self.trust_proxy = trust_proxy
         self.ledger = ledger
         self.zoho = zoho_sync
         self.passwords = ledger.credentials()
@@ -314,8 +345,9 @@ def clean_name(value):
     return name
 
 
-def clean_password(value):
+def clean_password(value, shortest):
     require(isinstance(value, str) and value.strip(), "Enter a nonblank password.")
+    require(len(value) >= shortest, f"Use a password of at least {shortest} characters.")
     require(len(value) <= 200, "Use a password of up to 200 characters.")
     return value
 
@@ -369,14 +401,43 @@ class Handler(BaseHTTPRequestHandler):
         require(isinstance(body, dict))
         return body
 
-    def check_password(self, secret, password, attempt_key, now, error_status=401, message="Incorrect password."):
-        attempts = [entry for entry in self.server.attempts.get(attempt_key, []) if entry > now - 60]
-        if len(attempts) >= 10:
-            raise ClientError(429, "Too many attempts. Try again in a minute.")
-        if secret is None or not verify_password(password, secret):
-            self.server.attempts[attempt_key] = attempts + [now]
+    def client_ip(self):
+        # The proxy adds the caller's address last; anything before it can be made up by the caller.
+        forwarded = self.headers.get("X-Forwarded-For", "").split(",")[-1].strip() if self.server.trust_proxy else ""
+        return forwarded or self.client_address[0]
+
+    def count_attempt(self, name):
+        """Count a try before checking it. Limits are per caller, so a stranger cannot lock the owner out."""
+        ip, now = self.client_ip(), time.monotonic()
+        limits = {f"{name}|{ip}": 10, f"any|{ip}": 40, name: 300}
+        with self.server.lock:
+            attempts = self.server.attempts
+            for key in [key for key, times in attempts.items() if times[-1] <= now - 60]:
+                del attempts[key]
+            recent = {key: [entry for entry in attempts.get(key, []) if entry > now - 60] for key in limits}
+            if any(len(recent[key]) >= limit for key, limit in limits.items()):
+                raise ClientError(429, "Too many attempts. Try again in a minute.")
+            for key in limits:
+                attempts[key] = recent[key] + [now]
+        return f"{name}|{ip}", limits, now
+
+    def forget_attempt(self, counted):
+        own, limits, now = counted
+        with self.server.lock:
+            self.server.attempts.pop(own, None)
+            for key in limits:
+                times = self.server.attempts.get(key, [])
+                if now in times:
+                    times.remove(now)
+                if not times:
+                    self.server.attempts.pop(key, None)
+
+    def check_password(self, secret, password, attempt_key, error_status=401, message="Incorrect password."):
+        counted = self.count_attempt(attempt_key)
+        # Hashing is slow on purpose: do it without holding up everyone else.
+        if not verify_password(password, secret or NO_ACCOUNT) or secret is None:
             raise ClientError(error_status, message)
-        self.server.attempts.pop(attempt_key, None)
+        self.forget_attempt(counted)
 
     def login(self, body, old_token):
         role, password = body.get("role"), body.get("password")
@@ -388,11 +449,11 @@ class Handler(BaseHTTPRequestHandler):
             match = next((c for c in self.server.ledger.cashiers() if c["active"] and c["name"].lower() == name.lower()), None)
             user = match and {"id": match["id"], "name": match["name"]}
             secret, key, message = match and match["secret"], "cashier:" + name.lower(), "Incorrect cashier name or password."
+        if role == "admin":
+            secret = self.server.passwords.get("admin")
+        self.check_password(secret, password, key, message=message)
         with self.server.lock:
             now = time.monotonic()
-            if role == "admin":
-                secret = self.server.passwords.get("admin")
-            self.check_password(secret, password, key, now, message=message)
             self.server.sessions = {k: v for k, v in self.server.sessions.items() if v["expires"] > now and k != old_token}
             token = secrets.token_urlsafe(32)
             self.server.sessions[token] = {"role": role, **user, "expires": now + SESSION_DURATION}
@@ -407,18 +468,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ClientError(409, "This POS is already set up. Sign in.")
         code = body.get("code")
         require(isinstance(code, str) and len(code) <= 200, "Enter the setup code.")
-        admin = clean_password(body.get("adminPassword"))
-        name, password = clean_name(body.get("cashierName")), clean_password(body.get("cashierPassword"))
-        require(len(admin) >= 8, "Use an admin password of at least 8 characters.")
+        admin = clean_password(body.get("adminPassword"), ADMIN_PASSWORD)
+        name, password = clean_name(body.get("cashierName")), clean_password(body.get("cashierPassword"), CASHIER_PASSWORD)
         require(admin != password, "Use a cashier password that is different from the admin password.")
+        self.count_attempt("setup")
+        if not hmac.compare_digest(code.strip().encode(), self.server.setup_code.encode()):
+            raise ClientError(400, "That setup code is not right.")
         with self.server.lock:
-            now = time.monotonic()
-            attempts = [entry for entry in self.server.attempts.get("setup", []) if entry > now - 60]
-            if len(attempts) >= 10:
-                raise ClientError(429, "Too many attempts. Try again in a minute.")
-            if not hmac.compare_digest(code.strip().encode(), self.server.setup_code.encode()):
-                self.server.attempts["setup"] = attempts + [now]
-                raise ClientError(400, "That setup code is not right.")
             if "admin" in self.server.passwords:
                 raise ClientError(409, "This POS is already set up. Sign in.")
             if not self.server.ledger.cashiers():
@@ -448,7 +504,12 @@ class Handler(BaseHTTPRequestHandler):
             require(step == "finish")
             require(type(body.get("pricesIncludeGst")) is bool, "Say whether your Zoho prices include GST.")
             config = connector.config(text("location"), text("customer"), body["pricesIncludeGst"])
+            moved = connector.moves(config)
             with self.server.connecting:
+                waiting = self.server.zoho.summary()["waiting"] if self.server.zoho else 0
+                if moved and waiting and body.get("leaveWaiting") is not True:
+                    raise ClientError(409, f"{waiting} sale(s) have not reached Zoho yet. If you change the organisation or location now, "
+                                      "they will not be sent; they will be listed for you to enter by hand.", "waiting")
                 # The old connection must be idle first, or a sale could be sent by both.
                 if self.server.zoho and not self.server.zoho.finish():
                     raise ClientError(503, "Zoho is still busy. Try again in a minute.")
@@ -468,12 +529,10 @@ class Handler(BaseHTTPRequestHandler):
     def confirm_admin(self, body, now_key):
         current = body.get("currentPassword")
         require(isinstance(current, str), "Enter the current admin password.")
-        with self.server.lock:
-            self.check_password(self.server.passwords["admin"], current, now_key, time.monotonic(), error_status=400,
-                                message="Incorrect admin password.")
+        self.check_password(self.server.passwords["admin"], current, now_key, error_status=400, message="Incorrect admin password.")
 
     def change_admin_password(self, body, token):
-        password = clean_password(body.get("newPassword"))
+        password = clean_password(body.get("newPassword"), ADMIN_PASSWORD)
         self.confirm_admin(body, "change-password")
         with self.server.lock:
             self.server.passwords.update(self.server.ledger.save_passwords({"admin": password}))
@@ -494,14 +553,14 @@ class Handler(BaseHTTPRequestHandler):
         """Add a cashier, or for an existing id reset the password and/or turn the account on or off."""
         cashier_id = body.get("id")
         if cashier_id is None:
-            name, password = clean_name(body.get("name")), clean_password(body.get("password"))
+            name, password = clean_name(body.get("name")), clean_password(body.get("password"), CASHIER_PASSWORD)
             self.not_admin_password(password)
             return self.reply({"id": self.server.ledger.add_cashier(name, password)})
         cashier = self.find_cashier(uuid(cashier_id))
         password, active = body.get("password"), body.get("active")
         require(active is None or type(active) is bool)
         if password is not None:
-            password = clean_password(password)
+            password = clean_password(password, CASHIER_PASSWORD)
             self.not_admin_password(password)
         require(password is not None or active is not None)
         self.server.ledger.update_cashier(cashier["id"], password=password, active=active)
@@ -518,7 +577,67 @@ class Handler(BaseHTTPRequestHandler):
             sale["cashier"] = {"id": claimed, "name": known[claimed]}
         else:
             sale["cashier"] = {"id": user["id"], "name": user["name"]}
+        if sale["cashier"]["id"] != user["id"]:
+            sale["uploadedBy"] = user["name"]
         return sale
+
+    def sale_problems(self, sale, user):
+        """What does not fit this sale, as (reason for the seller, note for the admin)."""
+        problems = []
+        limit = self.server.ledger.max_discount()
+        if user["role"] != "admin" and sale["discount"] * 100 > sale["subtotal"] * limit:
+            problems.append((f"Cashiers can give a discount of up to {limit}%.", f"Discount above the {limit}% limit"))
+        sync = self.server.zoho
+        if not sync:
+            return problems
+        stall = str(sync.config["location_id"])
+        known = {product["zoho"]: product for product in sync.catalog(everything=True)}
+        for line in sale["items"]:
+            product = known.get(line.get("zoho"))
+            if not product:
+                problems.append((f"{line['name']} is not in the POS's copy of Zoho.", f"{line['name']} was not in Zoho's list"))
+                continue
+            location = line.get("location") or stall
+            left = product["stock"] if location == stall else product["locations"].get(location, 0)
+            if line["quantity"] > left:
+                problems.append((f"Only {left} of {product['name']} left. Another device may have sold it. Change the bill.",
+                                 f"Sold {line['quantity']} of {product['name']} with {left} in stock"))
+            if line["price"] != product["price"]:
+                problems.append((f"The price of {product['name']} has changed to ₹{product['price'] / 100:.2f}. Check the bill.",
+                                 f"{product['name']} sold at ₹{line['price'] / 100:.2f}; Zoho price ₹{product['price'] / 100:.2f}"))
+        return problems
+
+    def record_sale(self, body, user):
+        """Record a sale. With "check", nothing is recorded if stock, price or discount does not fit.
+
+        A sale made offline has already happened: it is always kept, with a note for the admin instead.
+        """
+        sale = self.stamp(normalized_sale(body), body, user)
+        flags, received = [], datetime.now(timezone.utc)
+        made = datetime.fromisoformat(sale["time"])
+        if not received - CLOCK_BEHIND <= made <= received + CLOCK_AHEAD:
+            sale["deviceTime"], sale["time"] = sale["time"], received.isoformat(timespec="milliseconds")
+            flags.append("The device's date or time was wrong; recorded when received")
+        if sale["cashier"]["id"] == "admin" and user["role"] != "admin":
+            flags.append(f"Credited to Admin but uploaded by {user['name']}")
+        with self.server.selling:
+            if not self.server.ledger.has_sale(sale["id"]):
+                problems = self.sale_problems(sale, user)
+                if problems and body.get("check") is True:
+                    raise ClientError(409, " ".join(reason for reason, _ in problems), "review")
+                flags += [note for _, note in problems]
+            if flags:
+                sale["flags"] = flags
+            self.server.ledger.add(sale)
+        if self.server.zoho:
+            self.server.zoho.wake.set()
+        self.reply({})
+
+    def send_backup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "ledger.sqlite3"
+            self.server.ledger.copy_to(path)
+            self.send_bytes(200, path.read_bytes(), "application/vnd.sqlite3")
 
     def zoho_report(self):
         if not self.server.zoho:
@@ -527,8 +646,8 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.ledger.connect() as db:
             problems = db.execute("""
                 SELECT s.payload, z.state, z.message, z.invoice_number FROM zoho_sales z JOIN sales s ON s.id = z.sale_id
-                WHERE z.state IN ('error', 'review') ORDER BY s.day DESC LIMIT 100
-            """).fetchall()
+                WHERE z.state IN ('error', 'review') OR (z.state = 'retrying' AND z.attempts >= ?) ORDER BY s.day DESC LIMIT 100
+            """, (zoho.ALERT_ATTEMPTS,)).fetchall()
             since, = db.execute("SELECT value FROM meta WHERE key='zoho_since'").fetchone()
             db.execute("CREATE TABLE IF NOT EXISTS zoho_refunds_entered (refund_id TEXT PRIMARY KEY)")
             refunds = db.execute("""
@@ -654,7 +773,8 @@ class Handler(BaseHTTPRequestHandler):
         protected = (("GET", "/api/sales"), ("POST", "/api/refunds"), ("POST", "/api/passwords"),
                      ("GET", "/api/cashiers"), ("POST", "/api/cashiers"), ("GET", "/api/zoho"), ("POST", "/api/zoho"),
                      ("GET", "/api/transfers"), ("POST", "/api/transfers"),
-                     ("GET", "/api/zoho/connection"), ("POST", "/api/zoho/connection"))
+                     ("GET", "/api/zoho/connection"), ("POST", "/api/zoho/connection"),
+                     ("GET", "/api/backup"), ("POST", "/api/settings"))
         if action in protected and role != "admin":
             raise ClientError(403, "Admin access required.")
         if action == ("POST", "/api/passwords"):
@@ -673,15 +793,21 @@ class Handler(BaseHTTPRequestHandler):
                     sale["zoho"] = statuses.get(sale["id"])
             return self.reply(sales)
         if action == ("POST", "/api/sales"):
-            body = self.read_body()
-            self.server.ledger.add(self.stamp(normalized_sale(body), body, user))
-            if self.server.zoho:
-                self.server.zoho.wake.set()
+            return self.record_sale(self.read_body(), user)
+        if action == ("GET", "/api/backup"):
+            return self.send_backup()
+        if action == ("POST", "/api/settings"):
+            percent = self.read_body().get("maxDiscount")
+            require(integer(percent, 100), "Enter a whole number from 0 to 100.")
+            self.server.ledger.set_max_discount(percent)
             return self.reply({})
         if action == ("GET", "/api/catalog"):
+            limit = {"maxDiscount": self.server.ledger.max_discount()}
             if not self.server.zoho:
-                return self.reply({"source": "manual"})
-            return self.reply({"source": "zoho", "transfers": self.server.zoho.can_transfer, "products": self.server.zoho.catalog()})
+                return self.reply({"source": "manual", **limit})
+            if role == "admin":
+                limit["attention"] = self.server.zoho.summary()["attention"]
+            return self.reply({"source": "zoho", "transfers": self.server.zoho.can_transfer, "products": self.server.zoho.catalog(), **limit})
         if action == ("GET", "/api/zoho/search"):
             if not self.server.zoho:
                 raise ClientError(400, "Zoho is not connected.")
@@ -717,7 +843,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.route()
         except ClientError as error:
-            self.reply({"error": str(error)}, error.status)
+            self.reply({"error": str(error), **({"code": error.code} if error.code else {})}, error.status)
         except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
             self.reply({"error": "Invalid request."}, 400)
         except sqlite3.IntegrityError:
@@ -736,10 +862,12 @@ def main():
     cli.add_argument("--port", type=int, default=8765)
     cli.add_argument("--host", default="127.0.0.1", help="address to listen on; use 0.0.0.0 only behind an HTTPS proxy")
     cli.add_argument("--backup-dir", type=Path, help="keep a dated copy of the ledger here for each of the last 30 days")
+    cli.add_argument("--trust-proxy", action="store_true", help="take the caller's address from the HTTPS proxy in front of the POS")
     cli.add_argument("--db", type=Path, default=Path.home() / ".slowlife-pos" / "ledger.sqlite3")
     cli.add_argument("--zoho-config", type=Path, default=Path.home() / ".slowlife-pos" / "zoho.json")
     cli.add_argument("--zoho-setup", action="store_true", help="connect the POS to Zoho Books, then exit")
     args = cli.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     if args.zoho_setup:
         zoho.setup(args.zoho_config)
         return
@@ -765,7 +893,8 @@ def main():
     sync = zoho.ZohoSync(config, ledger) if config else None
     if args.backup_dir:
         threading.Thread(target=back_up_daily, args=(ledger, args.backup_dir), daemon=True, name="backup").start()
-    with POSServer(args.port, ledger, sync, host=args.host, setup_code=setup_code, zoho_config=args.zoho_config) as server:
+    with POSServer(args.port, ledger, sync, host=args.host, setup_code=setup_code, zoho_config=args.zoho_config,
+                   trust_proxy=args.trust_proxy) as server:
         if sync:
             sync.start()
             if sync.can_transfer:

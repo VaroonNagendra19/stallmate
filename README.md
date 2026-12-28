@@ -46,8 +46,10 @@ restarting the server to retain your configured passwords and cashiers.
 
 New sales are queued on the billing device and sent to the shared ledger.
 Keep the app open after reconnecting and sign in again if the session expired.
-An already-open register can record sales with no connection. Starting the app
-and viewing the admin dashboard require the server. Refunds are recorded
+Someone who is signed in can close and reopen the app and keep selling with no
+connection, for up to 12 hours after signing in. Signing in and the admin
+dashboard need the server. A sale the server refuses is set aside on the
+device under **These sales could not be uploaded**; the others go through. Refunds are recorded
 online. When the admin chooses to restock, the original selling device updates
 its local stock when it syncs. The app records refunds after you issue them
 in your payment service.
@@ -64,7 +66,7 @@ Deployment on Hostinger and live Zoho syncing require additional setup. Use
 sample data and keep the ledger file and passwords private.
 
 Run the billing and scanner checks with `npm test`, and the server and Zoho
-checks with `py -m unittest test_server test_zoho test_transfers test_search test_prefix test_hosting` on Windows.
+checks with `py -m unittest test_server test_zoho test_transfers test_search test_prefix test_hosting test_safety test_browser` on Windows.
 
 ## Host it on a server
 
@@ -80,6 +82,20 @@ elsewhere too. Listen on `--host 0.0.0.0` only behind an HTTPS proxy.
 
 Admins open **Settings** for **Zoho Books** (connect, or change the location or customer), **Cashiers** and
 **Admin password**. The Zoho screen does the same as `--zoho-setup` below, without a console.
+
+**Cashier discount limit** sets the largest discount a cashier can give, and **Download a backup** saves a copy
+of the whole ledger. To restore one, stop the POS, put the file in place of the ledger and start it again.
+
+New admin passwords need at least 8 characters and cashier passwords at least 6. Wrong guesses are limited for
+each internet address, so a stranger cannot lock the admin out. Behind an HTTPS proxy, start with `--trust-proxy`.
+
+## How stock and prices are checked
+
+- Online, the server checks stock, price and discount before it records a sale. If another device sold the last
+  units, the sale is not recorded and the bill stays open to be changed.
+- Offline, a sale has already happened, so it is always kept. If it went beyond the stock, used another price or
+  came from a device with a wrong clock, the **Admin dashboard** shows a **Check** note on it.
+- Stock is what Zoho has on hand less units promised to other orders.
 
 ## Connect Zoho Books (optional)
 

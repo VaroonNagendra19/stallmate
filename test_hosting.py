@@ -19,7 +19,9 @@ from test_zoho import MAIN, STALL, FakeZoho
 CODE = "one-time-setup-code"
 
 
-class HostedTest(unittest.TestCase):
+class HostedCase(unittest.TestCase):
+    """A hosted POS with a pretend Zoho."""
+
     def setUp(self):
         self.fake = FakeZoho()
         threading.Thread(target=self.fake.serve_forever, daemon=True).start()
@@ -68,6 +70,15 @@ class HostedTest(unittest.TestCase):
         self.assertEqual(self.step("customers", search="walk")[1]["customers"], [{"id": "77", "name": "Stall Walk-in Customer"}])
         return self.step("finish", location=location, customer="77", pricesIncludeGst=gst)
 
+    def wait(self, ready):
+        for _ in range(200):
+            if ready():
+                return
+            time.sleep(0.1)
+        self.fail("Timed out.")
+
+
+class HostedTest(HostedCase):
     def test_first_setup_needs_the_code_and_works_once(self):
         self.assertTrue(self.request("GET", "/api/session")[1]["setup"])
         self.assertEqual(self.request("POST", "/api/login", {"role": "admin", "password": ""})[0], 401)
@@ -128,13 +139,6 @@ class HostedTest(unittest.TestCase):
         self.server.zoho.client.min_interval = 0
         self.wait(lambda: len(self.request("GET", "/api/catalog")[1]["products"]) == 3)
         self.assertEqual(len(self.fake.invoices), 1)
-
-    def wait(self, ready):
-        for _ in range(200):
-            if ready():
-                return
-            time.sleep(0.1)
-        self.fail("Timed out.")
 
     def test_gst_is_added_from_zoho_india_tax_preferences(self):
         item = {"tax_percentage": 0, "item_tax_preferences": [{"tax_specification": "inter", "tax_percentage": 12},
