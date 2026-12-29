@@ -1,5 +1,5 @@
 import { transaction, testStorage } from './store.js';
-import { addSale, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue, totalItems } from './register.js';
+import { addSale, billDiscount, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue, totalItems } from './register.js';
 import { createScanner, testBarcodeReader } from './scanner.js';
 import { labelDecoder, testLabelReader } from './label.js';
 
@@ -34,6 +34,8 @@ let zohoMode = false;
 let zohoPaused = false;
 let zohoAttention = 0;
 let zohoTransfers = false;
+let discountUnit = '₹'; // stays chosen for the next bill, until signing out
+let billSubtotal = 0;
 let itemRows; // the items report, once loaded
 let itemsRequest = 0;
 let server = navigator.onLine ? 'checking' : 'offline'; // what the POS server last did: online, unreachable or offline
@@ -126,6 +128,7 @@ function setRole(next) {
   byId('sign-out').hidden = !role;
   byId('session-label').textContent = role === 'admin' ? 'Admin' : role === 'cashier' ? user.name : '';
   updateTabs();
+  discountUnit = '₹';
   cart.clear();
   cartSources.clear();
   bill.reset();
@@ -425,7 +428,10 @@ function renderBill() {
   }));
   if (!cart.size) byId('cart').append(element('p', 'No products yet. Tap a product or scan it to add it.', 'empty'));
   let discount;
-  try { discount = paise(bill.elements.discount.value); } catch { discount = Infinity; }
+  billSubtotal = subtotal;
+  try { discount = billDiscount(bill.elements.discount.value, discountUnit, subtotal); } catch { discount = Infinity; }
+  for (const choice of byId('discount-unit').children) choice.setAttribute('aria-pressed', String(choice.dataset.value === discountUnit));
+  byId('discount-amount').textContent = discountUnit !== '%' ? '' : discount === Infinity ? 'Enter a discount from 0 to 100%.' : discount ? money(discount) + ' off' : '';
   const limit = role === 'cashier' ? state.maxDiscount ?? 100 : 100;
   const tooMuch = discount <= subtotal && discount * 100 > subtotal * limit;
   byId('discount-limit').textContent = tooMuch ? 'Cashiers can give a discount of up to ' + limit + '%.' : '';
@@ -920,6 +926,15 @@ byId('scan-label').addEventListener('click', () => run(async () => {
   await scanLabel();
 }));
 bill.elements.discount.addEventListener('input', renderCheckout);
+// Tapping the box selects the 0, so typing replaces it.
+bill.elements.discount.addEventListener('focus', event => event.currentTarget.select());
+for (const choice of byId('discount-unit').children) {
+  choice.addEventListener('click', () => {
+    discountUnit = choice.dataset.value;
+    renderCheckout();
+    bill.elements.discount.focus();
+  });
+}
 bill.addEventListener('change', event => {
   if (event.target.name !== 'payment') return;
   byId('confirm-payment').hidden = bill.elements.payment.value === 'Cash';
@@ -934,7 +949,7 @@ bill.addEventListener('submit', event => {
       // Stamp the cashier now so a sale queued offline is still credited to them after a shift change.
       const key = { ...identity(), cashierId: user.id, cashierName: user.name };
       const payment = bill.elements.payment.value;
-      const discount = paise(bill.elements.discount.value);
+      const discount = billDiscount(bill.elements.discount.value, discountUnit, billSubtotal);
       const confirmed = bill.elements.confirmed.checked;
       const customer = customerDetails({ name: bill.elements.customerName.value, phone: bill.elements.customerPhone.value, email: bill.elements.customerEmail.value });
       if (customer) key.customer = customer;

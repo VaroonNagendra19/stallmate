@@ -245,6 +245,36 @@ class BrowserTest(BrowserCase):
         page.wait_for_selector("#refused", state="hidden")
         self.assertEqual(page.evaluate(READ)["pending"], [])
 
+    def test_discount_in_percent_reaches_zoho_in_rupees(self):
+        self.ledger.set_max_discount(25)
+        _, page = self.device()
+        self.add(page, "Peppermint", 3)
+        page.fill("#bill [name=discount]", "25")
+        self.assertEqual(page.inner_text("#total"), "₹1,025.00")  # rupees until % is chosen
+        page.click("#discount-unit [data-value='%']")
+        self.assertEqual((page.inner_text("#discount-amount"), page.inner_text("#total")), ("₹262.50 off", "₹787.50"))
+        self.add(page, "Peppermint")  # follows the bill
+        self.assertEqual(page.inner_text("#total"), "₹1,050.00")
+        for wrong, text in (("26", "up to 25%"), ("120", "from 0 to 100%")):
+            page.fill("#bill [name=discount]", wrong)
+            self.assertTrue(page.is_disabled("#bill [type=submit]"))
+            self.assertIn(text, page.inner_text("#discount-amount") + page.inner_text("#discount-limit"))
+        page.fill("#bill [name=discount]", "25")
+        page.click("#bill [type=submit]")
+        page.wait_for_selector("#receipt-dialog[open]")
+        self.assertIn("350.00", page.inner_text("#receipt"))
+        page.click("#receipt-dialog form button >> nth=0")
+        self.assertEqual((page.input_value("#bill [name=discount]"), page.get_attribute("#discount-unit [data-value='%']", "aria-pressed")), ("0", "true"))
+        self.sync.wake.set()
+        page.wait_for_timeout(1500)
+        invoice, = self.fake.invoices.values()
+        self.assertEqual([(float(line["rate"]), line["quantity"], float(line["discount"])) for line in invoice["line_items"]], [(350.0, 4, 350.0)])
+        page.click("#sign-out")
+        page.wait_for_selector("#login-form")
+        self.sign_in(page)
+        self.assertEqual(page.get_attribute("#discount-unit [data-value='₹']", "aria-pressed"), "true")
+        self.assertEqual(self.problems, [])
+
     def test_settings_discount_limit_and_backup(self):
         _, admin = self.device("admin")
         admin.click("nav button[data-view=settings]")

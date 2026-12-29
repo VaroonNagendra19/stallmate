@@ -5,6 +5,14 @@ export function paise(input) {
   return Number(rupees) * 100 + Number(fraction.padEnd(2, '0'));
 }
 
+/** The discount in paise, from rupees or a percentage of the bill. A part of a paisa is dropped, so 25% never becomes more than 25%. */
+export function billDiscount(input, unit, subtotal) {
+  if (unit !== '%') return paise(input);
+  const value = String(input).trim().replace(/\s*%$/, '');
+  if (!/^\d{1,3}(\.\d{1,2})?$/.test(value) || Number(value) > 100) throw new Error('Enter a discount from 0 to 100%.');
+  return Math.floor(subtotal * Math.round(Number(value) * 100) / 10000);
+}
+
 /** Optional customer details for a sale; undefined when nothing was entered. */
 export function customerDetails({ name = '', phone = '', email = '' }) {
   const clean = value => value.replace(/\s+/g, ' ').trim();

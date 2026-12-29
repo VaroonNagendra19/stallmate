@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addSale, addReturn, customerDetails, paise, productForBarcode, searchProducts, nextCatalogue, totalItems } from './register.js';
+import { addSale, addReturn, customerDetails, paise, productForBarcode, searchProducts, nextCatalogue, totalItems, billDiscount } from './register.js';
 
 const product = (sku, price) => ({ sku, name: sku, price, stock: 4 });
 const identity = id => ({ id, time: '2026-12-18T06:00:00Z' });
@@ -106,4 +106,14 @@ test('report rows add up per cashier and product, best seller first', () => {
   assert.deepEqual(totalItems(rows, 'cashier').map(group => [group.name, group.sold, group.returned, group.net, group.amount]), [['B', 5, 1, 4, 400], ['A', 3, 1, 2, 250]]);
   assert.deepEqual(totalItems(rows, 'sku').map(group => [group.name, group.net]), [['Product x', 7], ['Product y', -1]]);
   assert.deepEqual(totalItems([], 'sku'), []);
+});
+
+test('a discount is typed in rupees or percent', () => {
+  assert.equal(billDiscount('59.75', '₹', 23900), 5975);
+  assert.equal(billDiscount('25', '%', 23900), 5975);
+  assert.equal(billDiscount(' 12.5 % ', '%', 23900), 2987); // 2987.5 is never rounded above 12.5%
+  assert.deepEqual([billDiscount('0', '%', 23900), billDiscount('100', '%', 23900), billDiscount('10', '%', 0)], [0, 23900, 0]);
+  for (let limit = 1; limit <= 100; limit++) for (const subtotal of [1, 99, 17701, 23900, 99999]) assert.ok(billDiscount(String(limit), '%', subtotal) * 100 <= subtotal * limit);
+  for (const wrong of ['', '101', '-5', 'abc', '1.234', '100.01']) assert.throws(() => billDiscount(wrong, '%', 23900));
+  assert.throws(() => billDiscount('25%', '₹', 23900));
 });

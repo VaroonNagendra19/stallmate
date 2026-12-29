@@ -76,7 +76,9 @@
       <h2>Current sale</h2>
       <div id="cart"></div>
       <div class="line"><span>Subtotal</span><output id="subtotal"></output></div>
-      <label class="line">Discount (₹)<input name="discount" inputmode="decimal" value="0" required></label>
+      <div class="line"><label for="discount-value">Discount</label>
+        <span class="discount"><span id="discount-unit" role="group" aria-label="Discount in"><button type="button" data-value="₹" aria-label="Rupees" aria-pressed="true">₹</button><button type="button" data-value="%" aria-label="Percent" aria-pressed="false">%</button></span><input id="discount-value" name="discount" inputmode="decimal" value="0" autocomplete="off" required></span></div>
+      <p id="discount-amount" role="status"></p>
       <p id="discount-limit" class="low" role="status"></p>
       <div class="total"><strong>Total</strong><output id="total"></output></div>
       <fieldset class="payment"><legend>Payment</legend><label><input type="radio" name="payment" value="Cash" checked><span>Cash</span></label><label><input type="radio" name="payment" value="UPI"><span>UPI</span></label><label><input type="radio" name="payment" value="Card"><span>Card</span></label></fieldset>
