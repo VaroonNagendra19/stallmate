@@ -3,6 +3,12 @@ import { addSale, billDiscount, paise, productForBarcode, customerDetails, searc
 import { createScanner, testBarcodeReader } from './scanner.js';
 import { labelDecoder, testLabelReader } from './label.js';
 
+// Asked for the "desktop site", a phone shows a page of about 980 pixels on its narrow screen, so everything is tiny.
+const fitScreen = () => document.documentElement.classList.toggle('phone-desktop',
+  matchMedia('(pointer: coarse)').matches && innerHeight > innerWidth && innerWidth >= 900 && innerWidth > 1.5 * Math.min(screen.width, screen.height));
+fitScreen();
+window.addEventListener('resize', fitScreen);
+
 const byId = id => document.getElementById(id);
 const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
 const indiaDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -36,6 +42,7 @@ let zohoAttention = 0;
 let zohoTransfers = false;
 let discountUnit = '₹'; // stays chosen for the next bill, until signing out
 let billSubtotal = 0;
+let billLines = 0;
 let itemRows; // the items report, once loaded
 let itemsRequest = 0;
 let server = navigator.onLine ? 'checking' : 'offline'; // what the POS server last did: online, unreachable or offline
@@ -426,6 +433,9 @@ function renderBill() {
     row.append(label, controls, element('span', money(item.price * quantity), 'amount'));
     return row;
   }));
+  // A long bill scrolls: show the product that was just added.
+  if (cart.size > billLines) byId('cart').scrollTop = byId('cart').scrollHeight;
+  billLines = cart.size;
   if (!cart.size) byId('cart').append(element('p', 'No products yet. Tap a product or scan it to add it.', 'empty'));
   let discount;
   billSubtotal = subtotal;

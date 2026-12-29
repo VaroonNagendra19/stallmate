@@ -3,6 +3,7 @@ import json
 import tempfile
 import threading
 import unittest
+from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -363,6 +364,54 @@ class BrowserTest(BrowserCase):
         self.assertEqual(self.problems, [])
         _, cashier = self.device()
         self.assertFalse(cashier.is_visible("nav button[data-view=sales]"))
+
+    def test_every_screen_fits_every_device(self):
+        for n in range(8):
+            self.fake.items[f"9{n}"] = {**deepcopy(self.fake.items["11"]), "item_id": f"9{n}", "sku": f"LONG{n}", "name": f"TSLC Lavender and Horsetail Night Shampoo {n} - 100mL"}
+        self.sync.refresh_catalog(True)
+        wide = """() => [...document.querySelectorAll('body *')].filter(e => { const r = e.getBoundingClientRect();
+          return r.width && r.right > document.documentElement.clientWidth + 1 && !e.closest('.table-wrap, nav, svg'); }).map(e => e.tagName + '#' + e.id + '.' + e.className).slice(0, 5)"""
+        seen = """name => { const r = document.querySelector(name).getBoundingClientRect(); const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          return r.top >= 0 && r.bottom <= innerHeight && !!top?.closest(name); }"""
+        # width, height, touch, and the real screen of the phone
+        for name, width, height, touch, screen in (("small phone", 320, 640, True, None), ("phone", 390, 844, True, None), ("phone sideways", 844, 390, True, None),
+                                                   ("phone desktop site", 980, 2000, True, (390, 844)), ("tablet", 768, 1024, True, None), ("tablet sideways", 1024, 768, True, None),
+                                                   ("laptop", 1366, 650, False, None), ("monitor", 1920, 1080, False, None)):
+            with self.subTest(name):
+                context = self.browser.new_context(viewport={"width": width, "height": height}, has_touch=touch, is_mobile=touch,
+                                                   screen={"width": screen[0], "height": screen[1]} if screen else None)
+                page = context.new_page()
+                page.set_default_timeout(10_000)
+                page.on("pageerror", lambda error: self.problems.append(str(error)))
+                page.goto(self.url)
+                self.assertEqual(page.evaluate(wide), [])
+                self.sign_in(page, "admin")
+                for n in range(8):
+                    self.add(page, f"Shampoo {n}")
+                self.assertEqual(page.evaluate("document.documentElement.classList.contains('phone-desktop')"), name == "phone desktop site")
+                for view in ("checkout", "inventory", "offline", "sales", "items-report", "move-stock", "zoho-sync", "settings", "cashiers", "discount-settings", "zoho-connect"):
+                    page.evaluate("view => document.querySelector(`nav [data-view=${view}], [data-open=${view}]`).click()", view)
+                    page.wait_for_timeout(250)
+                    self.assertEqual(page.evaluate(wide), [], view)
+                    self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth"), 0, view)
+                    if view == "checkout" and width > 760 and height > 520:
+                        # a long bill never pushes these out of sight
+                        self.assertTrue(page.evaluate(seen, "#bill [type=submit]"))
+                        for part in (".total", ".discount", ".payment"):
+                            self.assertTrue(page.evaluate(seen, "#bill " + part), part)
+                        self.assertEqual(page.evaluate("document.querySelector('#cart').scrollTop + document.querySelector('#cart').clientHeight - document.querySelector('#cart').scrollHeight >= -1"), True)  # the product just added shows
+                if width < 900 or screen:
+                    page.click("#menu")
+                    page.click("nav [data-view=checkout]")
+                    page.wait_for_selector("nav", state="hidden")
+                else:
+                    page.click("nav [data-view=checkout]")
+                page.click("#bill [type=submit]")
+                page.wait_for_selector("#receipt-dialog[open]")
+                self.assertEqual(page.evaluate(wide), [])
+                context.close()
+        self.assertEqual(self.sales(), 8)
+        self.assertEqual(self.problems, [])
 
     def test_admin_dashboard_return_and_notes(self):
         _, page = self.device("admin")
