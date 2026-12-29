@@ -113,6 +113,36 @@ class BrowserTest(BrowserCase):
         self.assertEqual(page.inner_text("#cart").strip(), "No products yet. Tap a product or scan it to add it.")
         self.assertEqual(self.problems, [])
 
+    def test_storage_closed_by_the_phone_is_opened_again(self):
+        # iPhones close a page's storage while it sleeps: "The database connection is closing."
+        context = self.browser.new_context()
+        self.addCleanup(context.close)
+        context.add_init_script("""window.stores = []; const open = IDBFactory.prototype.open;
+          IDBFactory.prototype.open = function (...args) { const request = open.apply(this, args);
+            request.addEventListener('success', () => window.stores.push(request.result)); return request; };""")
+        page = context.new_page()
+        page.set_default_timeout(10_000)
+        page.on("dialog", lambda dialog: dialog.accept())
+        page.goto(self.url)
+        page.wait_for_selector("#login-form")
+        page.wait_for_timeout(500)
+        sleep = "() => { for (const store of window.stores.splice(0)) store.close(); }"
+        page.evaluate(sleep)
+        self.sign_in(page)
+        self.assertEqual(page.inner_text("#notice"), "")
+        page.evaluate(sleep)
+        self.add(page, "Peppermint")
+        self.record(page)
+        self.assertEqual((self.sales(), page.evaluate(READ)["pending"]), (1, []))
+        # Lost in the middle of saving: the change is made once, not twice or never.
+        page.evaluate("""() => { const put = IDBObjectStore.prototype.put; let failed = false;
+          IDBObjectStore.prototype.put = function (...args) { const request = put.apply(this, args);
+            if (!failed) { failed = true; this.transaction.abort(); } return request; }; }""")
+        self.add(page, "Lavender")
+        self.record(page)
+        self.assertEqual(self.sales(), 2)
+        self.assertEqual({p["sku"]: p["stock"] for p in page.evaluate(READ)["products"]}["LAV10"], 4)
+
     def test_offline_reopen_sell_and_catch_up(self):
         context, page = self.device()
         context.set_offline(True)
