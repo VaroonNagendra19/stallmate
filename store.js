@@ -29,3 +29,19 @@ export async function transaction(change) {
     tx.onabort = () => reject(error ?? tx.error ?? new Error('The change could not be saved.'));
   });
 }
+
+/** Saves a test entry, reads it back and removes it. It has its own place, away from the sales. */
+export async function testStorage() {
+  const database = await connection;
+  const use = (mode, action) => new Promise((resolve, reject) => {
+    const tx = database.transaction('register', mode);
+    const request = action(tx.objectStore('register'));
+    tx.oncomplete = () => resolve(request.result);
+    tx.onabort = () => reject(tx.error ?? new Error('The device did not save the test entry.'));
+  });
+  const entry = { text: 'x'.repeat(20000), id: crypto.randomUUID() };
+  await use('readwrite', store => store.put(entry, 'storage-test'));
+  const saved = await use('readonly', store => store.get('storage-test'));
+  await use('readwrite', store => store.delete('storage-test'));
+  if (saved?.id !== entry.id || saved.text !== entry.text) throw new Error('The device did not save the test entry.');
+}

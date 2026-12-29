@@ -22,7 +22,7 @@ WRITE = """change => new Promise(done => { const open = indexedDB.open('slowlife
 
 
 @unittest.skipUnless(sync_playwright, "needs playwright")
-class BrowserTest(unittest.TestCase):
+class BrowserCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.play = sync_playwright().start()
@@ -101,6 +101,9 @@ class BrowserTest(unittest.TestCase):
         with self.ledger.connect() as db:
             return db.execute("SELECT COUNT(*) FROM sales").fetchone()[0]
 
+
+@unittest.skipUnless(sync_playwright, "needs playwright")
+class BrowserTest(BrowserCase):
     def test_online_sale_reaches_the_server_at_once(self):
         _, page = self.device()
         self.add(page, "Peppermint", 2)

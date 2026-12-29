@@ -1,7 +1,7 @@
-import { transaction } from './store.js';
-import { addSale, paise, productForBarcode, customerDetails } from './register.js';
-import { createScanner } from './scanner.js';
-import { labelDecoder } from './label.js';
+import { transaction, testStorage } from './store.js';
+import { addSale, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue } from './register.js';
+import { createScanner, testBarcodeReader } from './scanner.js';
+import { labelDecoder, testLabelReader } from './label.js';
 
 const byId = id => document.getElementById(id);
 const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
@@ -34,7 +34,11 @@ let zohoMode = false;
 let zohoPaused = false;
 let zohoAttention = 0;
 let zohoTransfers = false;
+let server = navigator.onLine ? 'checking' : 'offline'; // what the POS server last did: online, unreachable or offline
+let readiness = []; // what is saved for offline billing, as last checked
+let preparing = false;
 const SESSION = 12 * 60 * 60 * 1000; // as long as a sign-in lasts on the server
+const SYNC_TIME = 20000; // a weak connection must not hold up the next try
 const CHECK_TIME = 8000; // how long to wait for the server's stock check before saving the sale on the device
 
 async function api(path, body, wait) {
@@ -48,12 +52,22 @@ async function api(path, body, wait) {
   try {
     response = await fetch('/api/' + path, options);
   } catch {
+    setServer('unreachable');
     throw Object.assign(new Error('The POS server cannot be reached. Check the internet connection.'), { offline: true });
   }
+  // A sign-in page of the Wi-Fi, or the proxy while the POS restarts, is not an answer from the POS.
   if (!response.headers.get('Content-Type')?.includes('application/json')) {
-    throw new Error('The POS server gave no proper answer. Try again in a moment.');
+    setServer('unreachable');
+    throw Object.assign(new Error('The POS server gave no proper answer. Try again in a moment.'), { offline: true });
   }
-  const data = await response.json();
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    setServer('unreachable');
+    throw Object.assign(new Error('The connection was lost. Try again in a moment.'), { offline: true });
+  }
+  setServer('online');
   if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status, code: data.code });
   return data;
 }
@@ -134,16 +148,18 @@ async function loadDashboard() {
   }
 }
 
+/** Sends waiting sales and downloads the latest products. Returns whether that worked. */
 async function syncRegister() {
-  if (!role || !navigator.onLine || syncing) return;
+  if (!role || !navigator.onLine || syncing) return false;
   syncing = true;
+  let done = false;
   try {
     const device = await transaction(data => { data.device ??= crypto.randomUUID(); });
     for (const sale of device.pending ?? []) {
       // Refused sales wait for a person; one still being checked at the till is not sent twice.
       if (sale.refused || sale.checking > Date.now() - 2 * CHECK_TIME) continue;
       try {
-        await api('sales', { ...sale, device: device.device, check: false });
+        await api('sales', { ...sale, device: device.device, check: false }, SYNC_TIME);
         await transaction(data => { data.pending = data.pending.filter(item => item.id !== sale.id); });
       } catch (error) {
         if (![400, 409, 413, 422].includes(error.status)) throw error;
@@ -151,22 +167,24 @@ async function syncRegister() {
         await transaction(data => { for (const item of data.pending) if (item.id === sale.id) item.refused = error.message; });
       }
     }
-    const catalog = await api('catalog');
+    const catalog = await api('catalog', undefined, SYNC_TIME);
     zohoAttention = catalog.attention ?? 0;
-    await transaction(data => { data.maxDiscount = catalog.maxDiscount; });
+    await transaction(data => {
+      data.maxDiscount = catalog.maxDiscount;
+      data.savedAt = Date.now();
+      data.zohoHealth = catalog.zoho;
+    });
     if (catalog.source === 'zoho') {
       // Zoho mode: every device shows the shared stall stock, less this device's sales not yet uploaded.
       await transaction(data => {
-        const unsent = new Map();
-        for (const sale of data.pending ?? []) for (const line of sale.items) unsent.set(line.sku, (unsent.get(line.sku) ?? 0) + line.quantity);
-        data.products = catalog.products.map(item => ({ ...item, stock: Math.max(item.stock - (unsent.get(item.sku) ?? 0), 0) }));
+        data.products = nextCatalogue(data.zoho ? data.products : [], catalog, data.pending);
         data.zoho = true;
         data.transfers = catalog.transfers;
       });
     } else if (device.zoho) {
       await transaction(data => { data.zoho = false; });
     }
-    const restocks = catalog.source === 'zoho' ? [] : await api('restocks?' + new URLSearchParams({ device: device.device }));
+    const restocks = catalog.source === 'zoho' ? [] : await api('restocks?' + new URLSearchParams({ device: device.device }), undefined, SYNC_TIME);
     if (restocks.length) {
       await transaction(data => {
         data.appliedRestocks ??= [];
@@ -180,14 +198,17 @@ async function syncRegister() {
       });
     }
     updates.postMessage('changed');
+    done = true;
     await refresh();
   } catch (error) {
     if (error.status === 401) await signedOut();
-    byId('notice').textContent = error.message + ' Any unuploaded sales remain saved on this device.';
+    // Without a connection the indicators already say so, and this is tried again every 15 seconds.
+    if (!error.offline) byId('notice').textContent = error.message + ' Any unuploaded sales remain saved on this device.';
     await refresh();
   } finally {
     syncing = false;
   }
+  return done;
 }
 
 function element(tag, value, className) {
@@ -227,6 +248,7 @@ function addToCart(item) {
   const other = cartSources.get(item.sku);
   if (other) throw new Error(item.name + ' is already in the bill from ' + other.locationName + '.');
   const next = (cart.get(item.sku) ?? 0) + 1;
+  if (!item.stock) throw new Error(item.name + ' is out of stock at the stall.');
   if (next > item.stock) throw new Error('No more stall stock is available for ' + item.name + '.');
   cart.set(item.sku, next);
   renderCheckout();
@@ -237,7 +259,15 @@ function addScannedBarcode(barcode) {
   run(async () => {
     state = await transaction();
     const item = productForBarcode(state.products, barcode);
-    if (!item) throw new Error('Barcode ' + barcode + ' is missing from Stall stock.');
+    if (!item?.stock) {
+      // Put it in the search box: online, another location may have it.
+      byId('search').value = item ? item.name : barcode;
+      searchZoho();
+      renderCheckout();
+      if (item) throw new Error(item.name + ' is out of stock at the stall.');
+      if (!state.products.length) throw new Error(noSavedProducts());
+      throw new Error('Barcode ' + barcode + ' is not registered to any product. Search by name or scan the label, and ask the admin to add this barcode under Stall stock.');
+    }
     const quantity = addToCart(item);
     byId('notice').textContent = item.name + ' added. Quantity in cart: ' + quantity + '.';
   });
@@ -280,11 +310,11 @@ function searchZoho() {
     return;
   }
   if (query === zohoSearch.query && zohoSearch.items) return;
-  zohoSearch = { query, items: null, error: navigator.onLine ? '' : 'Zoho search needs internet. Showing stall stock only.' };
+  zohoSearch = { query, items: null, error: navigator.onLine ? '' : 'No internet. Searching the products ' + savedWhen() + '.' };
   if (!navigator.onLine) return;
   zohoSearchTimer = setTimeout(async function load(again = true) {
     try {
-      const result = await api('zoho/search?' + new URLSearchParams({ q: query }));
+      const result = await api('zoho/search?' + new URLSearchParams({ q: query }), undefined, CHECK_TIME);
       if (byId('search').value.trim() !== query) return;
       zohoSearch = { query, items: result.items, error: '' };
       renderCheckout();
@@ -292,7 +322,7 @@ function searchZoho() {
       if (result.refreshing && again) zohoSearchTimer = setTimeout(() => load(false), 4000);
     } catch (error) {
       if (byId('search').value.trim() !== query) return;
-      zohoSearch = { query, items: null, error: 'Could not search Zoho: ' + error.message + ' Showing stall stock only.' };
+      zohoSearch = { query, items: null, error: error.message + ' Searching the products ' + savedWhen() + '.' };
       renderCheckout();
     }
   }, 300);
@@ -344,7 +374,7 @@ function renderCheckout() {
     renderBill();
     return;
   }
-  const products = state.products.filter(item => [item.name, item.sku, item.barcode].some(value => value.toLowerCase().includes(search)));
+  const products = search ? searchProducts(state.products, search) : state.products.filter(item => item.listed !== false);
   byId('products').replaceChildren(...products.map(item => {
     const tile = button('', () => addToCart(item));
     tile.className = 'product';
@@ -352,7 +382,9 @@ function renderCheckout() {
     tile.append(tileTop(item, item.stock > 0 ? item.stock + ' left' : 'Out of stock', item.stock < 3), element('strong', item.name), element('small', item.sku), tileBottom(item));
     return tile;
   }));
-  if (!products.length) byId('products').append(element('p', search ? 'No matching products.' : zohoMode ? noStallStock() : 'Add products under Stall stock to start.'));
+  if (!products.length) byId('products').append(element('p', zohoMode && !state.products.length ? noSavedProducts()
+    : search ? 'No product matches “' + byId('search').value.trim() + '”.' : zohoMode ? noStallStock() : 'Add products under Stall stock to start.'));
+  else if (search && products.every(item => !item.stock)) byId('products').prepend(element('p', 'Found, but out of stock at the stall.', 'search-status low'));
   if (zohoMode && search.length >= 2) byId('products').prepend(element('p', zohoSearch.error || 'Searching Zoho…', 'search-status'));
   renderBill();
 }
@@ -402,6 +434,14 @@ function renderBill() {
 new IntersectionObserver(([entry]) => byId('view-bill').classList.toggle('away', entry.isIntersecting), { rootMargin: '0px 0px -80px' }).observe(bill);
 byId('view-bill').addEventListener('click', () => bill.scrollIntoView({ block: 'start' }));
 
+function noSavedProducts() {
+  if (state.zohoHealth?.state === 'paused') return 'No products yet: Zoho sync is paused. The admin can resume it under Zoho sync.';
+  if (state.zohoHealth && !state.zohoHealth.ready) return 'The products have not been read from Zoho yet. They show here as soon as they are.';
+  return 'No products are saved on this device yet. Connect to the internet and use Prepare for offline.';
+}
+const clock = time => new Date(time).toLocaleString('en-IN', date(time) === date(Date.now()) ? { timeStyle: 'short' } : { dateStyle: 'medium', timeStyle: 'short' });
+const savedWhen = () => state.savedAt ? 'saved on this device at ' + clock(state.savedAt) : 'saved on this device';
+
 function noStallStock() {
   return zohoTransfers ? 'No stock at the stall yet. The admin can send stock under Move stock.'
     : 'No stock at the stall yet. Move stock to the stall location in Zoho Books; it shows here within 30 minutes.';
@@ -416,12 +456,14 @@ function updateTabs() {
 }
 
 function renderZohoStock() {
-  byId('catalog-status').textContent = state.products.length + ' products at the stall location';
-  byId('zoho-list').replaceChildren(...state.products.map(item => {
-    const row = element('article', undefined, 'stock-line');
+  const listed = state.products.filter(item => item.listed !== false);
+  const others = state.products.filter(item => item.listed === false);
+  byId('catalog-status').textContent = listed.length + ' products at the stall location';
+  const row = item => {
+    const line = element('article', undefined, 'stock-line');
     const label = element('div');
     label.append(element('strong', item.name), element('small', item.sku));
-    row.append(label, element('span', money(item.price), 'amount'), element('span', item.stock + ' left', item.stock < 3 ? 'count low' : 'count'));
+    line.append(label, element('span', money(item.price), 'amount'), element('span', item.stock + ' left', item.stock < 3 ? 'count low' : 'count'));
     if (role === 'admin') {
       const form = element('form', undefined, 'controls');
       const input = element('input');
@@ -438,13 +480,23 @@ function renderZohoStock() {
           await syncRegister();
         });
       });
-      row.append(form);
+      line.append(form);
     } else {
-      row.append(element('small', item.barcode ? 'Barcode ' + item.barcode : 'No barcode'));
+      line.append(element('small', item.barcode ? 'Barcode ' + item.barcode : 'No barcode'));
     }
-    return row;
-  }));
-  if (!state.products.length) byId('zoho-list').append(element('p', noStallStock()));
+    return line;
+  };
+  // Typing a barcode must not be interrupted by the regular refresh.
+  if (byId('zoho-list').contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+  const open = byId('zoho-list').querySelector('details')?.open;
+  byId('zoho-list').replaceChildren(...listed.map(row));
+  if (!listed.length) byId('zoho-list').append(element('p', state.products.length ? noStallStock() : noSavedProducts()));
+  if (others.length) {
+    const more = element('details');
+    more.open = !!open;
+    more.append(element('summary', 'Out of stock at the stall (' + others.length + ')'), ...others.map(row));
+    byId('zoho-list').append(more);
+  }
 }
 
 const zohoStates = {
@@ -674,8 +726,7 @@ async function refresh() {
   renderCheckout();
   renderStock();
   renderRefused();
-  const pending = state.pending?.filter(sale => !sale.refused).length ?? 0;
-  byId('sync-status').textContent = pending ? pending + ' sale(s) waiting to sync' : '';
+  renderConnection();
 }
 function renderRefused() {
   const refused = state.pending?.filter(sale => sale.refused) ?? [];
@@ -731,6 +782,7 @@ for (const tab of document.querySelectorAll('nav button')) {
 async function openView(view) {
   setMenu(false);
   selectView(view);
+  if (view === 'offline' && !preparing) await checkOffline();
   if (view === 'sales') await loadDashboard();
   else clearDashboard();
   if (view === 'cashiers') await loadCashiers();
@@ -757,6 +809,7 @@ byId('login-form').addEventListener('submit', event => {
     void navigator.storage?.persist?.();
     setRole(data);
     await syncRegister();
+    await checkOffline();
   });
 });
 byId('password-form').addEventListener('submit', async event => {
@@ -817,7 +870,11 @@ byId('search').addEventListener('keydown', event => {
 byId('scan-barcode').addEventListener('click', createScanner(byId('scanner-dialog'), addScannedBarcode));
 
 let labelProducts = [];
+let labelShown = '';
 function showLabelMatches(products) {
+  const key = products.map(item => item.sku).join();
+  if (key === labelShown) return;
+  labelShown = key;
   byId('label-matches').replaceChildren(element('p', products.length > 1 ? 'Which product is it?' : 'Tap to add it to the bill:'), ...products.map(item => {
     const choice = button('', async () => {
       byId('label-dialog').close();
@@ -826,24 +883,32 @@ function showLabelMatches(products) {
       byId('notice').textContent = item.name + ' added. Quantity in cart: ' + quantity + '.';
     });
     choice.className = 'product';
-    choice.append(element('strong', item.name), element('span', money(item.price)));
+    const source = item.locations && zohoSource(item);
+    const available = source ? source.stall?.stock ?? source.location?.stock ?? 0 : item.stock;
+    choice.append(element('strong', item.name), element('span', money(item.price) + ' · ' + (available ? available + ' left' : 'Out of stock')));
+    // The list changes while the camera reads: a tap meant for the earlier product must not add this one.
+    choice.disabled = true;
+    setTimeout(() => { choice.disabled = false; }, 400);
     return choice;
   }));
 }
+const labelStatus = text => { byId('label-dialog').querySelector('[role=status]').textContent = text; };
 const scanLabel = createScanner(byId('label-dialog'), () => {}, {
   hint: 'Hold the front label close and steady, so the product name fills the picture.',
   prepare: () => {
-    byId('label-dialog').querySelector('[role=status]').textContent = 'Preparing the label reader. The first time can take a minute…';
-    return labelDecoder(labelProducts, showLabelMatches)();
+    labelStatus('Preparing the label reader…');
+    return labelDecoder(labelProducts, showLabelMatches, () => labelStatus('No product recognised yet. Move closer, avoid glare and show more of the name. You can also close this and search by name.'))();
   },
 });
 byId('scan-label').addEventListener('click', () => run(async () => {
   byId('label-matches').replaceChildren();
+  labelShown = '';
   labelProducts = state.products;
   if (zohoMode && navigator.onLine) {
     // Compare with every product, so one that is not at the stall is not mistaken for one that is.
-    try { labelProducts = (await api('zoho/products')).items; } catch { /* the stall products still work */ }
+    try { labelProducts = (await api('zoho/products', undefined, 4000)).items; } catch { /* the saved products still work */ }
   }
+  if (!labelProducts.length) throw new Error(zohoMode ? noSavedProducts() : 'Add products under Stall stock first.');
   await scanLabel();
 }));
 bill.elements.discount.addEventListener('input', renderCheckout);
@@ -1381,23 +1446,170 @@ byId('transfer-form').addEventListener('submit', event => {
   });
 });
 
-const network = () => {
-  byId('network').textContent = navigator.onLine ? 'Online' : 'Offline';
-  byId('network').className = navigator.onLine ? '' : 'offline';
-};
-window.addEventListener('online', () => {
+// ---- Connection, and preparing for offline billing ----
+function setServer(next) {
+  if (!navigator.onLine) next = 'offline';
+  if (next === server) return;
+  server = next;
   network();
+  if (state) renderConnection();
+}
+function network() {
+  byId('network').textContent = { online: 'Online', checking: 'Connecting…', unreachable: 'POS server not reachable', offline: 'Offline' }[server];
+  byId('network').className = server === 'online' ? '' : 'offline';
+}
+
+const ZOHO_STATES = { connected: ['Zoho connected', 'good'], reading: ['Zoho: reading products', 'wait'], paused: ['Zoho sync paused', 'bad'], unavailable: ['Zoho not reachable', 'bad'] };
+function renderConnection() {
+  const chip = (id, text, look) => { byId(id).textContent = text; byId(id).className = 'chip ' + look; };
+  const [text, look] = { online: ['POS server connected', 'good'], checking: ['Connecting to the POS server', 'wait'],
+    unreachable: ['POS server not reachable', 'bad'], offline: ['No internet', 'bad'] }[server];
+  chip('chip-server', text, look);
+  const health = zohoMode && state.zohoHealth;
+  const [zohoText, zohoLook] = ZOHO_STATES[health?.state] ?? ['', ''];
+  // Without the server, only the last known state can be shown.
+  chip('chip-zoho', !health ? '' : server === 'online' ? zohoText : zohoText + ' when last checked, ' + clock(state.savedAt), server === 'online' ? zohoLook : 'wait');
+  const pending = state.pending?.filter(sale => !sale.refused).length ?? 0;
+  chip('sync-status', pending ? pending + (pending === 1 ? ' sale' : ' sales') + ' waiting to upload' : '', 'wait');
+  chip('chip-waiting', health?.waiting ? health.waiting + (health.waiting === 1 ? ' sale' : ' sales') + ' waiting for Zoho' : '', 'wait');
+  const refused = state.pending?.filter(sale => sale.refused).length ?? 0;
+  const attention = refused + (health?.attention ?? 0);
+  chip('chip-attention', attention ? attention + (attention === 1 ? ' sale needs' : ' sales need') + ' attention' : '', 'bad');
+  const ready = readiness.length && readiness.every(check => check.ok);
+  chip('chip-offline', preparing ? 'Preparing for offline…' : ready ? 'Ready for offline' : 'Prepare for offline', ready ? 'good' : 'wait');
+  byId('saved-stock').textContent = server === 'online' || !zohoMode ? '' : 'Using the products, prices and stock ' + savedWhen() + '.';
+}
+byId('chip-offline').addEventListener('click', () => run(() => openView('offline')));
+byId('sync-status').addEventListener('click', () => run(syncRegister));
+byId('chip-attention').addEventListener('click', () => run(async () => {
+  if (state.pending?.some(sale => sale.refused)) {
+    await openView('checkout');
+    byId('refused').scrollIntoView({ block: 'center' });
+  } else if (role === 'admin') await openView('zoho-sync');
+  else throw new Error('Zoho did not accept a sale. It is safe in the POS. Tell the admin, who can see it under Zoho sync.');
+}));
+
+const files = {
+  app: ['./', './index.html', './style.css', './app.js', './store.js', './register.js', './scanner.js', './label.js'],
+  barcode: ['./node_modules/@zxing/library/umd/index.min.js'],
+  label: ['./node_modules/tesseract.js/dist/tesseract.esm.min.js', './node_modules/tesseract.js/dist/worker.min.js',
+    './node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'],
+};
+const isSaved = async path => !!await caches.match(new URL(path, location.href).href);
+async function allSaved(kind) {
+  if (!('caches' in window)) return false;
+  for (const path of files[kind]) if (!await isSaved(path)) return false;
+  if (kind !== 'label') return true;
+  // The engine comes in versions for different phones; the one this phone uses must be there.
+  for (const name of await caches.keys()) {
+    for (const request of await (await caches.open(name)).keys()) if (request.url.includes('/tesseract.js-core/')) return true;
+  }
+  return false;
+}
+async function download(kind) {
+  for (const path of files[kind]) if (!await isSaved(path)) await fetch(path, { signal: AbortSignal.timeout(120000) }).catch(() => {});
+}
+
+/** Looks at what is really on this device. "tested" are the readers that were tried out here. */
+async function checkOffline() {
+  state = await transaction();
+  const { products = [], savedAt, maxDiscount, session, tested = {} } = state;
+  const inStock = products.filter(item => item.stock > 0).length;
+  const health = state.zohoHealth;
+  const check = (name, ok, detail) => ({ name, ok, detail });
+  const [app, barcode, label] = await Promise.all([allSaved('app'), allSaved('barcode'), allSaved('label')]);
+  const storage = await testStorage().then(() => '', error => error.message);
+  const read = health?.read ? ' Zoho was last read at ' + clock(health.read) + '.' : '';
+  const checks = [
+    check('Products and prices', products.length > 0 && (!zohoMode || !!health?.ready), !products.length ? noSavedProducts()
+      : zohoMode && !health?.ready ? products.length + ' products saved, but Zoho has not been read completely yet.'
+      : products.length + ' products saved' + (savedAt ? ' at ' + clock(savedAt) : '') + '. GST is already in the prices.'),
+    check('Stall stock', inStock > 0, inStock ? inStock + ' products can be sold.' + read
+      : 'No product has stock at the stall, so nothing can be billed. Add stock at the stall location in Zoho.' + read),
+    check('Discount limit', Number.isInteger(maxDiscount), !Number.isInteger(maxDiscount) ? 'Not downloaded yet.' : maxDiscount === 100 ? 'No limit is set for cashiers.' : 'Cashiers can give up to ' + maxDiscount + '%.'),
+    check('StallMate app', app, app ? 'Opens without internet.' : 'Not saved on this device yet.'),
+    check('Barcode scanner', barcode && !!tested.barcode, barcode && tested.barcode ? 'Read a test barcode on this device.' : 'Not downloaded and tested yet.'),
+    check('Label scanner', label && !!tested.label, label && tested.label ? 'Read a test label on this device.' : 'Not downloaded and tested yet.'),
+    check('Saving sales', !storage, storage ? 'This device cannot save sales: ' + storage : 'A test entry was saved and read back.'),
+    check('Sign-in', !!session && session.until > Date.now() + 60000, !session ? 'Sign in again with internet.'
+      : (session.role === 'admin' ? 'Admin' : session.name) + ' can reopen the app offline until ' + clock(session.until) + '.'),
+  ];
+  readiness = checks;
+  renderOffline();
+  renderConnection();
+  return checks;
+}
+function renderOffline() {
+  const missing = readiness.filter(check => !check.ok);
+  byId('offline-state').textContent = preparing ? byId('offline-state').textContent
+    : missing.length ? 'Not ready: ' + missing.map(check => check.name.toLowerCase()).join(', ') + '.' : 'Ready. You can bill on this device without internet.';
+  byId('offline-state').className = missing.length || preparing ? 'offline-state' : 'offline-state good';
+  byId('offline-checks').replaceChildren(...readiness.map(({ name, ok, detail }) => {
+    const row = element('li', undefined, ok ? 'good' : 'bad');
+    const label = element('div');
+    label.append(element('strong', name), element('small', detail));
+    row.append(element('span', ok ? '✓' : '!', 'mark'), label, element('span', ok ? 'Ready' : 'Not ready', 'result'));
+    return row;
+  }));
+}
+async function prepareOffline() {
+  if (preparing) return;
+  preparing = true;
+  byId('prepare-offline').disabled = true;
+  const step = text => { byId('offline-state').textContent = text; byId('offline-state').className = 'offline-state'; };
+  let problem = '';
+  try {
+    renderConnection();
+    if (!('serviceWorker' in navigator) || !('caches' in window)) throw new Error('This browser cannot keep the app for offline use. Use Chrome on Android or Safari on iPhone.');
+    step('Downloading products, prices and stock…');
+    while (syncing) await new Promise(resolve => setTimeout(resolve, 200));
+    if (!await syncRegister()) throw new Error('The latest products could not be downloaded. Check the internet and try again.');
+    step('Saving the app on this device…');
+    await navigator.serviceWorker.ready;
+    for (let tries = 0; !navigator.serviceWorker.controller && tries < 25; tries++) await new Promise(resolve => setTimeout(resolve, 200));
+    await download('app');
+    void navigator.storage?.persist?.();
+    const tested = {};
+    const attempt = async (name, action) => {
+      try {
+        await action();
+        tested[name] = Date.now();
+      } catch (error) {
+        problem ||= error.message;
+      }
+    };
+    step('Testing the barcode scanner…');
+    await download('barcode');
+    await attempt('barcode', testBarcodeReader);
+    step('Downloading and testing the label scanner (about 7 MB the first time)…');
+    await download('label');
+    await attempt('label', testLabelReader);
+    await transaction(data => { data.tested = tested; });
+  } catch (error) {
+    problem = error.message;
+  } finally {
+    preparing = false;
+    if (role) await checkOffline();
+    byId('prepare-offline').disabled = false;
+  }
+  if (problem) throw new Error(problem);
+  byId('notice').textContent = readiness.every(check => check.ok) ? 'This device is ready for offline billing.' : 'Downloaded. Some points below still need attention.';
+}
+byId('prepare-offline').addEventListener('click', () => run(prepareOffline));
+window.addEventListener('online', () => {
+  setServer('checking');
   void syncRegister();
   if (!byId('sales').hidden) void run(loadDashboard);
 });
 window.addEventListener('offline', () => {
-  network();
+  setServer('offline');
   clearDashboard();
   if (byId('return-dialog').open) byId('return-dialog').close();
   if (byId('receipt-dialog').open) byId('receipt-dialog').close();
   byId('receipt').replaceChildren();
 });
 setInterval(() => { void syncRegister(); }, 15000);
+setInterval(() => { if (role && !preparing) void checkOffline(); }, 60000);
 setInterval(() => { if (!byId('sales').hidden && navigator.onLine) void run(loadDashboard); }, 15000);
 network();
 if ('serviceWorker' in navigator) {
@@ -1411,11 +1623,12 @@ await run(async () => {
       await api('logout', {});
       await transaction(data => { delete data.signOut; });
     }
-    session = await api('session');
+    session = await api('session', undefined, CHECK_TIME);
   } catch (error) {
     const saved = state.session;
     if (!error.offline || !saved || saved.until < Date.now()) throw error;
     setRole(saved);
+    void checkOffline();
     byId('notice').textContent = 'No connection. You can keep selling as ' + saved.name + '; sales are sent when the connection is back.';
     return;
   }
@@ -1423,5 +1636,5 @@ await run(async () => {
   else if (state.session?.id !== session.id) await keepSession(session);
   setRole(session);
   showSetup(!!session.setup);
-  void syncRegister();
+  if (role) void syncRegister().then(checkOffline);
 });

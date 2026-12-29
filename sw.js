@@ -1,4 +1,4 @@
-const cacheName = 'slowlife-pos-v19';
+const cacheName = 'slowlife-pos-v20';
 const assets = ['./', './index.html', './style.css', './app.js', './store.js', './register.js', './scanner.js', './label.js',
   './fonts/poppins-400.woff2', './fonts/poppins-500.woff2', './fonts/poppins-600.woff2'];
 const decoder = './node_modules/@zxing/library/umd/index.min.js';
@@ -9,7 +9,11 @@ self.addEventListener('install', event => event.waitUntil((async () => {
   const cache = await caches.open(cacheName);
   await cache.addAll(assets);
   // Keep core billing available even when setup omitted the optional scanner dependency.
-  await cache.add(decoder).catch(() => {});
+  // If it cannot be downloaded now, the copy from the version before is kept.
+  await cache.add(decoder).catch(async () => {
+    const earlier = await caches.match(decoder);
+    if (earlier) await cache.put(decoder, earlier);
+  });
   await self.skipWaiting();
 })()));
 self.addEventListener('activate', event => event.waitUntil((async () => {
@@ -28,7 +32,8 @@ self.addEventListener('fetch', event => {
       const cached = await cache.match(event.request);
       if (cached) return cached;
       const response = await fetch(event.request);
-      if (response.ok) await cache.put(event.request, response.clone());
+      // A full device must not stop the page itself from loading.
+      if (response.ok) await cache.put(event.request, response.clone()).catch(() => {});
       return response;
     }));
   }

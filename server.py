@@ -805,9 +805,12 @@ class Handler(BaseHTTPRequestHandler):
             limit = {"maxDiscount": self.server.ledger.max_discount()}
             if not self.server.zoho:
                 return self.reply({"source": "manual", **limit})
+            health = self.server.zoho.health()
             if role == "admin":
-                limit["attention"] = self.server.zoho.summary()["attention"]
-            return self.reply({"source": "zoho", "transfers": self.server.zoho.can_transfer, "products": self.server.zoho.catalog(), **limit})
+                limit["attention"] = health["attention"]
+            # "products" is what the stall can sell now; "everything" lets a device recognise the rest offline.
+            return self.reply({"source": "zoho", "transfers": self.server.zoho.can_transfer, "products": self.server.zoho.catalog(),
+                               "everything": self.server.zoho.offline_catalog(), "zoho": health, **limit})
         if action == ("GET", "/api/zoho/search"):
             if not self.server.zoho:
                 raise ClientError(400, "Zoho is not connected.")

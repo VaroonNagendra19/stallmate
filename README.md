@@ -66,7 +66,7 @@ Deployment on Hostinger and live Zoho syncing require additional setup. Use
 sample data and keep the ledger file and passwords private.
 
 Run the billing and scanner checks with `npm test`, and the server and Zoho
-checks with `py -m unittest test_server test_zoho test_transfers test_search test_prefix test_hosting test_safety test_browser` on Windows.
+checks with `py -m unittest test_server test_zoho test_transfers test_search test_prefix test_hosting test_safety test_browser test_offline` on Windows.
 
 ## Host it on a server
 
@@ -88,6 +88,20 @@ of the whole ledger. To restore one, stop the POS, put the file in place of the 
 
 New admin passwords need at least 8 characters and cashier passwords at least 6. Wrong guesses are limited for
 each internet address, so a stranger cannot lock the admin out. Behind an HTTPS proxy, start with `--trust-proxy`.
+
+## Billing without internet
+
+Cashiers and admins both have **Prepare for offline** in the menu and at the top of the checkout. With internet, press
+**Download everything now** on each phone. It downloads every product with its price and stall stock, the app and both
+scanners (about 7 MB the first time), then tests on that phone that each part works. It says **Ready** only when every
+check passes. Sales still waiting on the phone are not touched.
+
+- Search, barcode scanning and label scanning use the products saved on the phone, including those out of stock, which
+  are recognised but cannot be sold. While there is internet the saved products are renewed every 15 seconds.
+- The label scanner finds a product when only part of its name shows, and lists the choices if the visible part fits
+  several. Nothing goes on the bill until the cashier taps the product.
+- The line above the products shows the POS server, Zoho, sales waiting on the phone, sales waiting for Zoho, and
+  sales that need attention, each on its own.
 
 ## How stock and prices are checked
 

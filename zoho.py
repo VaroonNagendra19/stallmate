@@ -431,6 +431,20 @@ class ZohoSync:
             products.append(product)
         return products
 
+    def offline_catalog(self):
+        """Every product with its stall stock, also when that is zero, for devices to keep."""
+        return [{key: product[key] for key in ("sku", "name", "price", "zoho", "barcode", "stock")} for product in self.catalog(everything=True)]
+
+    def health(self):
+        """What a cashier may know about the Zoho link: whether it works and what still waits. No amounts."""
+        report = self.summary()
+        with self.ledger.connect() as db:
+            row = db.execute("SELECT value FROM meta WHERE key='zoho_full_read'").fetchone()
+        ready = row is not None  # every product has been read at least once since Zoho was connected
+        state = ("paused" if self.paused else "unavailable" if self.outage or report["catalogError"]
+                 else "connected" if ready else "reading")
+        return {"state": state, "ready": ready, "read": report["catalog"] or (row and row[0]), "waiting": report["waiting"], "attention": report["attention"]}
+
     # ---- checkout search ---------------------------------------------------------------------
 
     def location_names(self):

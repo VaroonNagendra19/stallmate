@@ -81,3 +81,40 @@ export function productForBarcode(products, input) {
   if (/^0\d{12}$/.test(barcode)) return products.find(item => item.barcode === barcode.slice(1));
   return undefined;
 }
+
+const plain = text => String(text ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+/** Products whose name, SKU or barcode holds every word typed, in any order. "face wash" also finds "Facewash". */
+export function searchProducts(products, text) {
+  const query = plain(text).replace(/^tslc\b/, '').trim();
+  const words = query.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!words.length) return query ? [] : [...products];
+  const joined = words.join('');
+  const found = products.filter(item => {
+    const fields = [item.name, item.sku, item.barcode].map(plain);
+    const all = fields.join(' ');
+    return words.every(word => all.includes(word)) || (joined.length >= 4 && fields.some(field => field.replace(/[^\p{L}\p{N}]+/gu, '').includes(joined)));
+  });
+  const exact = item => [item.sku, item.barcode].some(code => code && plain(code) === query);
+  const rank = item => (exact(item) ? 0 : 2) + (item.stock > 0 ? 0 : 1);
+  return found.sort((a, b) => rank(a) - rank(b));
+}
+
+/**
+ * The product list to keep on the device after an answer from the server. While the server is still reading Zoho its
+ * list can be empty or short, so products already saved are kept until it has read them all.
+ */
+export function nextCatalogue(saved, answer, pending = []) {
+  const unsent = new Map();
+  for (const sale of pending) for (const line of sale.items) unsent.set(line.sku, (unsent.get(line.sku) ?? 0) + line.quantity);
+  const atStall = new Set(answer.products.map(item => item.sku));
+  // "listed" products show at checkout without searching; the others are found by search or scan.
+  const products = (answer.everything ?? answer.products).map(item => ({
+    ...item, listed: atStall.has(item.sku), stock: Math.max(item.stock - (unsent.get(item.sku) ?? 0), 0),
+  }));
+  if (answer.zoho && !answer.zoho.ready) {
+    const received = new Set(products.map(item => item.sku));
+    products.push(...saved.filter(item => item.zoho && !received.has(item.sku)));
+  }
+  return products;
+}

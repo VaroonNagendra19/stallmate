@@ -197,6 +197,28 @@ class SafetyTest(HostedCase):
         with self.ledger.connect() as db:
             self.assertIsNotNone(db.execute("SELECT posted FROM zoho_sales").fetchone()[0])  # no longer held back from stock
 
+    def test_devices_get_every_product_and_the_zoho_state(self):
+        self.link()
+        data = self.request("GET", "/api/catalog", cookie=self.cashier)[1]
+        stocked = {p["sku"]: p["stock"] for p in data["products"]}
+        everything = {p["sku"]: p["stock"] for p in data["everything"]}
+        self.assertGreater(len(everything), len(stocked))
+        self.assertTrue(all(everything[sku] == stock for sku, stock in stocked.items()))
+        self.assertTrue(any(stock == 0 for stock in everything.values()))
+        self.assertEqual(set(data["everything"][0]), {"sku", "name", "price", "zoho", "barcode", "stock"})
+        self.assertEqual((data["zoho"]["state"], data["zoho"]["ready"], data["zoho"]["waiting"]), ("connected", True, 0))
+        self.sync.set_paused(True)
+        self.sell(self.sale())
+        health = self.request("GET", "/api/catalog", cookie=self.cashier)[1]["zoho"]
+        self.assertEqual((health["state"], health["waiting"]), ("paused", 1))
+        self.sync.finish()  # so that no reading starts between the checks below
+        self.sync.set_paused(False)
+        self.sync.outage = True
+        self.assertEqual(self.sync.health()["state"], "unavailable")
+        self.sync.forget_full_read()
+        self.sync.outage = False
+        self.assertEqual((self.sync.health()["state"], self.sync.health()["ready"]), ("reading", False))
+
     # ---- sign-in -------------------------------------------------------------------------------
 
     def login(self, password, ip, name=None):

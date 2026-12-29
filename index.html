@@ -12,12 +12,13 @@
 <header>
   <button id="menu" type="button" aria-controls="sidebar" aria-expanded="false" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
   <div class="title"><h1>The Slow Life Co.</h1><p>StallMate</p></div>
-  <div class="status"><span id="sync-status" aria-live="polite"></span><span id="network"></span><span id="session-label"></span><button id="sign-out" type="button" hidden>Sign out</button></div>
+  <div class="status"><span id="network"></span><span id="session-label"></span><button id="sign-out" type="button" hidden>Sign out</button></div>
 </header>
 <div class="layout">
   <nav id="sidebar" aria-label="POS sections" hidden>
     <button data-view="checkout" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h2l2 10h10l2-7H7M9.5 19.5h.01M16.5 19.5h.01"/></svg>Checkout</button>
     <button data-view="inventory" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/></svg>Stall stock</button>
+    <button data-view="offline" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.6 4.2 4.2 0 0 1 17.5 18M12 11v8M9 16l3 3 3-3"/></svg>Prepare for offline</button>
     <button data-view="sales" aria-pressed="false" data-admin hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>Admin dashboard</button>
     <button data-view="move-stock" aria-pressed="false" data-admin data-zoho data-transfers hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14l-3-3M20 16H6l3 3"/></svg>Move stock</button>
     <button data-view="zoho-sync" aria-pressed="false" data-admin data-zoho hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12a7 7 0 0 1 12-5l2 2M19 5v4h-4M19 12a7 7 0 0 1-12 5l-2-2M5 19v-4h4"/></svg>Zoho sync <span id="zoho-attention" class="badge"></span></button>
@@ -59,6 +60,10 @@
   </section>
   <p id="notice" role="status"></p>
   <div id="register" hidden>
+  <div id="connection" role="group" aria-label="Connection and sync">
+    <span id="chip-server"></span><span id="chip-zoho"></span><button type="button" id="chip-offline"></button><button type="button" id="sync-status" aria-live="polite"></button><span id="chip-waiting"></span><button type="button" id="chip-attention"></button>
+    <small id="saved-stock"></small>
+  </div>
   <section id="checkout" class="checkout">
     <div class="catalog">
       <h2>Products</h2>
@@ -87,6 +92,14 @@
       <button type="submit" class="primary">Record sale</button>
     </form>
     <button type="button" id="view-bill" hidden><span id="view-bill-count"></span><strong id="view-bill-total"></strong><span>View bill</span></button>
+  </section>
+  <section id="offline" hidden>
+    <h2>Prepare for offline</h2>
+    <p>Do this with internet before you go to the stall. It downloads the products, prices, stock and scanners to this device and tests that each one works, so you can bill without internet. While there is internet, the products keep themselves up to date.</p>
+    <p id="offline-state" class="offline-state" role="status"></p>
+    <button type="button" id="prepare-offline" class="primary">Download everything now</button>
+    <ul id="offline-checks"></ul>
+    <p class="fine">Prepare every phone or tablet you will use. Sales waiting on the device are not affected.</p>
   </section>
   <section id="inventory" hidden>
     <h2>Stall stock</h2>
@@ -167,6 +180,7 @@
   <section id="settings" hidden>
     <h2>Settings</h2>
     <div class="banners">
+      <button type="button" class="banner" data-open="offline"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.6 4.2 4.2 0 0 1 17.5 18M12 11v8M9 16l3 3 3-3"/></svg><span><strong>Prepare for offline</strong><small>Download everything this device needs to bill without internet</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="zoho-connect"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/></svg><span><strong>Zoho Books</strong><small id="zoho-banner">Stock and invoices</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="cashiers"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20a7.5 7.5 0 0 1 15 0"/></svg><span><strong>Cashiers</strong><small>Add cashiers, reset passwords, turn accounts off</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="password-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z"/></svg><span><strong>Admin password</strong><small>Change your own password</small></span><i aria-hidden="true">›</i></button>

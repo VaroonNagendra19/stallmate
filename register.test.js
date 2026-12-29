@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addSale, addReturn, customerDetails, paise, productForBarcode } from './register.js';
+import { addSale, addReturn, customerDetails, paise, productForBarcode, searchProducts, nextCatalogue } from './register.js';
 
 const product = (sku, price) => ({ sku, name: sku, price, stock: 4 });
 const identity = id => ({ id, time: '2026-12-18T06:00:00Z' });
@@ -75,4 +75,27 @@ test('customer details are optional and checked before saving', () => {
   assert.throws(() => customerDetails({ phone: '12ab' }), /phone/);
   assert.throws(() => customerDetails({ phone: '123' }), /phone/);
   assert.throws(() => customerDetails({ email: 'priya@' }), /email/);
+});
+
+const saved = [
+  { sku: 'FW1', name: 'Green Tea Facewash - 100mL', price: 17700, zoho: '1', barcode: '8901234567890', stock: 4 },
+  { sku: 'SO1', name: 'Rose & Vettiver Scrub Soap', price: 9900, zoho: '2', barcode: '', stock: 0 },
+  { sku: 'OL1', name: 'Sesame Oil- 200mL', price: 20000, zoho: '3', barcode: '', stock: 2 },
+];
+test('offline search finds partial names in any order, SKUs and barcodes', () => {
+  const find = text => searchProducts(saved, text).map(item => item.sku);
+  for (const text of ['wash green', 'face wash', 'facew', 'TSLC green tea', 'fw1', '8901234567890', '34567', 'GREEN  TEA']) assert.deepEqual(find(text), ['FW1'], text);
+  assert.deepEqual(find('vettiver rose'), ['SO1']);
+  assert.deepEqual(find('lavender'), []);
+  assert.deepEqual(find('%%'), []);
+  assert.deepEqual(find(''), ['FW1', 'SO1', 'OL1']);
+  assert.deepEqual(find('o').at(-1), 'SO1'); // out of stock comes last
+});
+test('a short answer while Zoho is being read never empties the saved list', () => {
+  const answer = (skus, ready) => ({ products: saved.filter(item => skus.includes(item.sku) && item.stock), everything: saved.filter(item => skus.includes(item.sku)), zoho: { ready } });
+  assert.equal(nextCatalogue(saved, answer([], false)).length, 3);
+  assert.equal(nextCatalogue(saved, answer(['FW1'], false)).length, 3);
+  assert.deepEqual(nextCatalogue(saved, answer(['FW1'], true)).map(item => item.sku), ['FW1']);
+  const next = nextCatalogue([], answer(['FW1', 'SO1'], true), [{ items: [{ sku: 'FW1', quantity: 3 }] }]);
+  assert.deepEqual(next.map(item => [item.sku, item.stock, item.listed]), [['FW1', 1, true], ['SO1', 0, false]]);
 });
