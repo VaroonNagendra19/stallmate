@@ -117,3 +117,18 @@ test('a discount is typed in rupees or percent', () => {
   for (const wrong of ['', '101', '-5', 'abc', '1.234', '100.01']) assert.throws(() => billDiscount(wrong, '%', 23900));
   assert.throws(() => billDiscount('25%', '₹', 23900));
 });
+
+test('a discount on single items stays on those items', () => {
+  const stock = () => ({ products: [{ sku: 'tea', name: 'Tea', price: 1000, stock: 9 }, { sku: 'oil', name: 'Oil', price: 2500, stock: 9 }], sales: [] });
+  const state = stock();
+  addSale(state, new Map([['tea', 3], ['oil', 1]]), new Map([['tea', 0], ['oil', 400]]), 'Cash', false, { id: 'a' });
+  const [sale] = state.sales;
+  assert.deepEqual(sale.items.map(item => [item.net, item.discount]), [[3000, undefined], [2100, 400]]);
+  assert.deepEqual([sale.discount, sale.total], [400, 5100]);
+  addReturn(state, 'a', new Map([['oil', 1]]), true, { id: 'r' });
+  assert.equal(sale.returns[0].total, 2100);
+  const none = stock();
+  addSale(none, new Map([['tea', 1]]), new Map([['tea', 0]]), 'Cash', false, { id: 'b' });
+  assert.deepEqual([none.sales[0].discount, none.sales[0].total], [0, 1000]);
+  assert.throws(() => addSale(stock(), new Map([['tea', 1]]), new Map([['tea', 1001]]), 'Cash', false, { id: 'c' }), /more than its price/);
+});

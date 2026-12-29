@@ -41,7 +41,9 @@ let zohoPaused = false;
 let zohoAttention = 0;
 let zohoTransfers = false;
 let discountUnit = '₹'; // stays chosen for the next bill, until signing out
-let billSubtotal = 0;
+let discountScope = 'bill'; // or 'item'
+const itemDiscounts = new Map(); // SKU to { unit, value } as typed
+const billRows = new Map();
 let billLines = 0;
 let itemRows; // the items report, once loaded
 let itemsRequest = 0;
@@ -136,6 +138,8 @@ function setRole(next) {
   byId('session-label').textContent = role === 'admin' ? 'Admin' : role === 'cashier' ? user.name : '';
   updateTabs();
   discountUnit = '₹';
+  discountScope = 'bill';
+  itemDiscounts.clear();
   cart.clear();
   cartSources.clear();
   bill.reset();
@@ -406,17 +410,23 @@ function renderCheckout() {
   renderBill();
 }
 
-function renderBill() {
-  let subtotal = 0;
-  byId('cart').replaceChildren(...Array.from(cart, ([sku, quantity]) => {
-    const item = cartSources.get(sku) ?? state.products.find(product => product.sku === sku);
-    subtotal += item.price * quantity;
+/** The rows of the bill. In "Each item" every row has its own discount. */
+function renderCart() {
+  const box = byId('cart');
+  // While a discount is being typed, the regular refresh must not take the keyboard away.
+  const drawn = JSON.stringify([discountScope, ...cart]);
+  if (drawn === box.dataset.drawn && box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
+  box.dataset.drawn = drawn;
+  billRows.clear();
+  box.replaceChildren(...Array.from(cart, ([sku, quantity]) => {
+    const item = billItem(sku);
     const row = element('div', undefined, 'cart-line');
     const controls = element('div', undefined, 'stepper');
     const decrease = button('−', () => {
       if (quantity === 1) {
         cart.delete(sku);
         cartSources.delete(sku);
+        itemDiscounts.delete(sku);
       } else cart.set(sku, quantity - 1);
       renderCheckout();
     });
@@ -430,24 +440,95 @@ function renderBill() {
     controls.append(decrease, element('span', String(quantity)), increase);
     const label = element('div');
     label.append(element('strong', item.name), element('small', money(item.price) + ' each' + (item.locationName ? ' · from ' + item.locationName : '')));
-    row.append(label, controls, element('span', money(item.price * quantity), 'amount'));
+    const amount = element('span', undefined, 'amount');
+    row.append(label, controls, amount);
+    const parts = { amount };
+    if (discountScope === 'item') {
+      const own = itemDiscounts.get(sku) ?? { unit: discountUnit, value: '0' };
+      itemDiscounts.set(sku, own);
+      const units = element('span', undefined, 'segments units');
+      units.setAttribute('role', 'group');
+      units.setAttribute('aria-label', 'Discount on ' + item.name + ' in');
+      const input = element('input');
+      input.inputMode = 'decimal';
+      input.autocomplete = 'off';
+      input.value = own.value;
+      input.setAttribute('aria-label', 'Discount on ' + item.name);
+      input.addEventListener('focus', () => input.select());
+      input.addEventListener('input', () => { own.value = input.value; renderBill(); });
+      for (const unit of ['₹', '%']) {
+        const choice = element('button', unit);
+        choice.type = 'button';
+        choice.setAttribute('aria-label', unit === '%' ? 'Percent' : 'Rupees');
+        choice.addEventListener('click', () => {
+          own.unit = discountUnit = unit; // the next product starts with the same one
+          input.focus();
+          renderBill();
+        });
+        units.append(choice);
+      }
+      const off = element('span', undefined, 'off');
+      const line = element('div', undefined, 'item-discount');
+      const fields = element('span', undefined, 'discount');
+      fields.append(units, input);
+      line.append(off, fields);
+      row.append(line);
+      Object.assign(parts, { off, units });
+    }
+    billRows.set(sku, parts);
     return row;
   }));
   // A long bill scrolls: show the product that was just added.
-  if (cart.size > billLines) byId('cart').scrollTop = byId('cart').scrollHeight;
+  if (cart.size > billLines) box.scrollTop = box.scrollHeight;
   billLines = cart.size;
-  if (!cart.size) byId('cart').append(element('p', 'No products yet. Tap a product or scan it to add it.', 'empty'));
-  let discount;
-  billSubtotal = subtotal;
-  try { discount = billDiscount(bill.elements.discount.value, discountUnit, subtotal); } catch { discount = Infinity; }
-  for (const choice of byId('discount-unit').children) choice.setAttribute('aria-pressed', String(choice.dataset.value === discountUnit));
-  byId('discount-amount').textContent = discountUnit !== '%' ? '' : discount === Infinity ? 'Enter a discount from 0 to 100%.' : discount ? money(discount) + ' off' : '';
+  if (!cart.size) box.append(element('p', 'No products yet. Tap a product or scan it to add it.', 'empty'));
+}
+const billItem = sku => cartSources.get(sku) ?? state.products.find(product => product.sku === sku);
+
+/** What the bill comes to with the discounts now typed. "discount" is what addSale takes; undefined while it is not valid. */
+function billFigures() {
   const limit = role === 'cashier' ? state.maxDiscount ?? 100 : 100;
-  const tooMuch = discount <= subtotal && discount * 100 > subtotal * limit;
-  byId('discount-limit').textContent = tooMuch ? 'Cashiers can give a discount of up to ' + limit + '%.' : '';
+  const lines = Array.from(cart, ([sku, quantity]) => ({ sku, name: billItem(sku).name, gross: billItem(sku).price * quantity }));
+  const subtotal = lines.reduce((sum, line) => sum + line.gross, 0);
+  const work = (value, unit, gross) => {
+    let off;
+    try { off = billDiscount(value, unit, gross); } catch { return { problem: unit === '%' ? 'Enter 0 to 100%' : 'Enter an amount' }; }
+    if (off > gross) return { problem: 'More than the price' };
+    return { off, tooMuch: off * 100 > gross * limit };
+  };
+  if (discountScope === 'bill') {
+    const { off, problem, tooMuch } = work(bill.elements.discount.value, discountUnit, subtotal);
+    return { subtotal, limit, lines, off, problem, tooMuch, discount: off };
+  }
+  for (const line of lines) Object.assign(line, work(itemDiscounts.get(line.sku).value, itemDiscounts.get(line.sku).unit, line.gross));
+  const valid = lines.every(line => !line.problem);
+  return { subtotal, limit, lines, problem: !valid, tooMuch: lines.some(line => line.tooMuch),
+    off: valid ? lines.reduce((sum, line) => sum + line.off, 0) : undefined, discount: valid ? new Map(lines.map(line => [line.sku, line.off])) : undefined };
+}
+
+function renderBill() {
+  renderCart();
+  const { subtotal, limit, lines, off, problem, tooMuch } = billFigures();
+  const press = (group, value) => { for (const choice of group.children) choice.setAttribute('aria-pressed', String((choice.dataset.value ?? choice.textContent) === value)); };
+  for (const line of lines) {
+    const row = billRows.get(line.sku);
+    row.amount.replaceChildren(...(line.off ? [element('s', money(line.gross)), ' '] : []), money(line.gross - (line.off ?? 0)));
+    if (!row.off) continue;
+    press(row.units, itemDiscounts.get(line.sku).unit);
+    row.off.textContent = line.problem ?? (line.off ? money(line.off) + ' off' : 'Discount');
+    row.off.classList.toggle('low', !!line.problem || !!line.tooMuch);
+  }
+  press(byId('discount-scope'), discountScope);
+  press(byId('discount-unit'), discountUnit);
+  byId('bill-discount').hidden = discountScope !== 'bill';
+  byId('item-discount').hidden = discountScope !== 'item';
+  byId('discount-amount').textContent = discountScope === 'bill' ? problem ?? (off ? money(off) + ' off' : '') : '';
+  byId('discount-amount').classList.toggle('low', !!problem);
+  byId('item-discount-total').textContent = off === undefined ? '—' : money(off) + ' off';
+  byId('discount-limit').textContent = tooMuch ? 'Cashiers can give a discount of up to ' + limit + '%' + (discountScope === 'item' ? ' on an item.' : '.') : '';
   byId('subtotal').textContent = money(subtotal);
-  byId('total').textContent = discount <= subtotal ? money(subtotal - discount) : '—';
-  bill.querySelector('[type=submit]').disabled = !cart.size || discount > subtotal || tooMuch;
+  byId('total').textContent = off === undefined ? '—' : money(subtotal - off);
+  bill.querySelector('[type=submit]').disabled = !cart.size || !!problem || tooMuch;
   const units = [...cart.values()].reduce((sum, quantity) => sum + quantity, 0);
   byId('view-bill').hidden = !units;
   byId('view-bill-count').textContent = units + (units === 1 ? ' item' : ' items');
@@ -700,9 +781,12 @@ function receipt(sale, allowReturn = false) {
     return row;
   };
   const lines = element('div', undefined, 'receipt-lines');
-  for (const item of sale.items) lines.append(line(item.quantity + ' × ' + item.name + (item.locationName ? ' (from ' + item.locationName + ')' : ''), item.price * item.quantity));
+  for (const item of sale.items) {
+    lines.append(line(item.quantity + ' × ' + item.name + (item.locationName ? ' (from ' + item.locationName + ')' : ''), item.price * item.quantity));
+    if (item.discount) lines.append(line('Discount', -item.discount, 'own-discount'));
+  }
   panel.append(lines);
-  if (sale.discount) panel.append(line('Discount', -sale.discount));
+  if (sale.discount) panel.append(line(sale.items.some(item => item.discount) ? 'Total discount' : 'Discount', -sale.discount));
   panel.append(line('Paid by ' + sale.payment, sale.total, 'paid'), element('p', 'Served by ' + cashierOf(sale).name));
   if (sale.customer) panel.append(element('p', 'Customer: ' + customerText(sale)));
   if (sale.returns.length) panel.append(line('Refunded', sale.returns.reduce((sum, refund) => sum + refund.total, 0)));
@@ -945,6 +1029,18 @@ for (const choice of byId('discount-unit').children) {
     bill.elements.discount.focus();
   });
 }
+for (const choice of byId('discount-scope').children) {
+  choice.addEventListener('click', () => {
+    discountScope = choice.dataset.value;
+    renderCheckout();
+  });
+}
+// Enter on a discount only closes the keyboard. It must not record the sale.
+bill.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || !event.target.closest('.discount input')) return;
+  event.preventDefault();
+  event.target.blur();
+});
 bill.addEventListener('change', event => {
   if (event.target.name !== 'payment') return;
   byId('confirm-payment').hidden = bill.elements.payment.value === 'Cash';
@@ -959,7 +1055,8 @@ bill.addEventListener('submit', event => {
       // Stamp the cashier now so a sale queued offline is still credited to them after a shift change.
       const key = { ...identity(), cashierId: user.id, cashierName: user.name };
       const payment = bill.elements.payment.value;
-      const discount = billDiscount(bill.elements.discount.value, discountUnit, billSubtotal);
+      const { discount } = billFigures();
+      if (discount === undefined) throw new Error('Check the discount.');
       const confirmed = bill.elements.confirmed.checked;
       const customer = customerDetails({ name: bill.elements.customerName.value, phone: bill.elements.customerPhone.value, email: bill.elements.customerEmail.value });
       if (customer) key.customer = customer;
@@ -978,6 +1075,8 @@ bill.addEventListener('submit', event => {
       if (check) await checkSale(sale);
       cart.clear();
       cartSources.clear();
+      itemDiscounts.clear();
+      discountScope = 'bill';
       byId('search').value = '';
       searchZoho();
       bill.reset();
@@ -1367,7 +1466,7 @@ async function loadDiscount() {
   input.disabled = true;
   const { maxDiscount } = await api('catalog');
   input.disabled = false;
-  byId('discount-banner').textContent = maxDiscount === 100 ? 'No limit set' : 'Up to ' + maxDiscount + '% of the bill';
+  byId('discount-banner').textContent = maxDiscount === 100 ? 'No limit set' : 'Up to ' + maxDiscount + '% of the bill or an item';
   input.value = maxDiscount;
 }
 byId('discount-form').addEventListener('submit', event => {

@@ -25,6 +25,7 @@ export function customerDetails({ name = '', phone = '', email = '' }) {
   return Object.keys(entered).length ? entered : undefined;
 }
 
+/** "discount" is an amount off the whole bill, or a Map from SKU to the amount off that product's line. */
 export function addSale(state, cart, discount, payment, confirmed, identity) {
   if (!cart.size) throw new Error('Add a product to the sale.');
   if (payment !== 'Cash' && !confirmed) throw new Error('Confirm the payment first.');
@@ -39,6 +40,15 @@ export function addSale(state, cart, discount, payment, confirmed, identity) {
     return line;
   });
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
+  const perItem = discount instanceof Map;
+  if (perItem) {
+    for (const item of items) {
+      const off = discount.get(item.sku) ?? 0;
+      if (off > item.price * item.quantity) throw new Error('The discount on ' + item.name + ' is more than its price.');
+      if (off) item.discount = off;
+    }
+    discount = items.reduce((sum, item) => sum + (item.discount ?? 0), 0);
+  }
   if (discount > subtotal) throw new Error('Discount cannot exceed the subtotal.');
   // Round the cumulative share so all line discounts sum exactly to the bill discount.
   let running = 0;
@@ -46,7 +56,7 @@ export function addSale(state, cart, discount, payment, confirmed, identity) {
   for (const item of items) {
     running += item.price * item.quantity;
     const cumulative = subtotal ? Number((BigInt(discount) * BigInt(running) + BigInt(Math.floor(subtotal / 2))) / BigInt(subtotal)) : 0;
-    item.net = item.price * item.quantity - (cumulative - allocated);
+    item.net = item.price * item.quantity - (perItem ? item.discount ?? 0 : cumulative - allocated);
     allocated = cumulative;
     state.products.find(product => product.sku === item.sku).stock -= item.quantity;
   }

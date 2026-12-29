@@ -123,6 +123,33 @@ class SafetyTest(HostedCase):
         self.assertEqual(self.sell(offline)[0], 200)
         self.assertEqual(self.saved(offline)["flags"], ["Discount above the 10% limit"])
 
+    def test_discount_on_single_items(self):
+        soap = {"sku": "SOAP", "name": "Soap", "price": 10000, "quantity": 2}
+
+        def sale(mint, bar, total, **more):
+            made = self.sale(quantity=2, discount=total, **more)
+            made["items"][0]["discount"] = mint
+            made["items"].append({**soap, "discount": bar})
+            return made
+        good = sale(0, 2500, 2500)
+        self.assertEqual([self.sell(good)[0], self.sell(good)[0]], [200, 200])
+        saved = self.saved(good)
+        self.assertEqual([(line["net"], line.get("discount")) for line in saved["items"]], [(70000, None), (17500, 2500)])
+        self.assertEqual(saved["total"], 87500)
+        for wrong in (sale(0, 2500, 2400), sale(0, 20001, 20001), sale(-1, 1, 0), sale("5", 0, 5), sale(True, 0, 1)):
+            self.assertEqual(self.sell(wrong)[0], 400)
+        # the return gives back what was paid for that product
+        self.assertEqual(self.request("POST", "/api/refunds", {"id": str(uuid4()), "saleId": good["id"], "quantities": {"SOAP": 1}, "restock": False})[0], 200)
+        self.assertEqual(self.saved(good)["returns"][0]["total"], 8750)
+        self.assertEqual(self.request("POST", "/api/settings", {"maxDiscount": 10})[0], 200)
+        above = sale(0, 2001, 2001, check=True)  # little for the bill, too much for the soap
+        self.assertEqual(self.sell(above)[1]["code"], "review")
+        self.assertEqual(self.sell(above, self.admin)[0], 200)
+        self.assertEqual(self.sell(sale(7000, 2000, 9000, check=True))[0], 200)
+        late = sale(0, 2001, 2001)
+        self.assertEqual(self.sell(late)[0], 200)
+        self.assertEqual(self.saved(late)["flags"], ["Discount on Soap above the 10% limit"])
+
     def test_wrong_device_clock_is_corrected_and_noted(self):
         for made in ("2020-01-01T00:00:00+00:00", "2030-01-01T00:00:00+00:00"):
             sale = self.sale(time=made)

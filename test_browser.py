@@ -256,7 +256,7 @@ class BrowserTest(BrowserCase):
         self.assertEqual((page.inner_text("#discount-amount"), page.inner_text("#total")), ("₹262.50 off", "₹787.50"))
         self.add(page, "Peppermint")  # follows the bill
         self.assertEqual(page.inner_text("#total"), "₹1,050.00")
-        for wrong, text in (("26", "up to 25%"), ("120", "from 0 to 100%")):
+        for wrong, text in (("26", "up to 25%"), ("120", "0 to 100%")):
             page.fill("#bill [name=discount]", wrong)
             self.assertTrue(page.is_disabled("#bill [type=submit]"))
             self.assertIn(text, page.inner_text("#discount-amount") + page.inner_text("#discount-limit"))
@@ -275,6 +275,69 @@ class BrowserTest(BrowserCase):
         self.sign_in(page)
         self.assertEqual(page.get_attribute("#discount-unit [data-value='₹']", "aria-pressed"), "true")
         self.assertEqual(self.problems, [])
+
+    def test_discount_on_one_item_only(self):
+        _, page = self.device()
+        self.add(page, "Peppermint", 2)
+        self.add(page, "Lavender")
+        page.click("#discount-scope [data-value=item]")
+        self.assertFalse(page.is_visible("#discount-value"))
+        mint, lavender = page.get_by_label("Discount on Peppermint Oil 10ml", exact=True), page.get_by_label("Discount on Lavender Oil 10ml", exact=True)
+        lavender.fill("50")
+        self.assertEqual((page.inner_text("#item-discount-total"), page.inner_text("#total")), ("₹50.00 off", "₹1,050.00"))
+        self.assertIn("₹400.00 ₹350.00", page.inner_text("#cart"))
+        # typing is not interrupted by the regular refresh, and Enter does not record the sale
+        page.evaluate("window.dispatchEvent(new Event('online'))")
+        page.wait_for_timeout(700)
+        self.assertTrue(lavender.evaluate("node => node === document.activeElement"))
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(300)
+        self.assertEqual(self.sales(), 0)
+        # another product, in percent; adding one more keeps what was typed
+        page.locator(".cart-line", has_text="Peppermint").get_by_role("button", name="Percent").click()
+        mint.fill("10")
+        self.add(page, "Peppermint")
+        self.assertEqual((mint.input_value(), page.inner_text("#total")), ("10", "₹1,295.00"))
+        for wrong in ("500", "", "abc"):
+            lavender.fill(wrong)
+            self.assertTrue(page.is_disabled("#bill [type=submit]"), wrong)
+        # back to the whole bill, and to the items again
+        page.click("#discount-scope [data-value=bill]")
+        self.assertEqual(page.inner_text("#total"), "₹1,450.00")
+        page.click("#discount-scope [data-value=item]")
+        lavender.fill("50")
+        page.click("#bill [type=submit]")
+        page.wait_for_selector("#receipt-dialog[open]")
+        receipt = page.inner_text("#receipt")
+        self.assertIn("Total discount", receipt)
+        self.assertIn("155.00", receipt)
+        page.click("#receipt-dialog form button >> nth=0")
+        self.assertTrue(page.is_visible("#discount-value"))  # the next bill starts with the whole bill
+        self.sync.wake.set()
+        page.wait_for_timeout(1500)
+        invoice, = self.fake.invoices.values()
+        self.assertEqual({line["item_id"]: float(line.get("discount", 0)) for line in invoice["line_items"]}, {"11": 105.0, "12": 50.0})
+        self.assertEqual(self.problems, [])
+
+    def test_item_discount_follows_the_cashier_limit_and_works_offline(self):
+        self.ledger.set_max_discount(10)
+        context, page = self.device()
+        context.set_offline(True)
+        self.add(page, "Peppermint")
+        self.add(page, "Lavender")
+        page.click("#discount-scope [data-value=item]")
+        lavender = page.get_by_label("Discount on Lavender Oil 10ml", exact=True)
+        lavender.fill("41")  # 5.5% of the bill, but more than 10% of this product
+        self.assertTrue(page.is_disabled("#bill [type=submit]"))
+        self.assertIn("up to 10% on an item", page.inner_text("#discount-limit"))
+        lavender.fill("40")
+        self.record(page)
+        context.set_offline(False)
+        self.uploaded(page)
+        with self.ledger.connect() as db:
+            sale = json.loads(db.execute("SELECT payload FROM sales").fetchone()[0])
+        self.assertEqual([(line["sku"], line["net"]) for line in sale["items"]], [("PEP10", 35000), ("LAV10", 36000)])
+        self.assertNotIn("flags", sale)
 
     def test_settings_discount_limit_and_backup(self):
         _, admin = self.device("admin")

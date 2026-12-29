@@ -76,9 +76,11 @@
       <h2>Current sale</h2>
       <div id="cart"></div>
       <div class="line"><span>Subtotal</span><output id="subtotal"></output></div>
-      <div class="line"><label for="discount-value">Discount</label>
-        <span class="discount"><span id="discount-unit" role="group" aria-label="Discount in"><button type="button" data-value="₹" aria-label="Rupees" aria-pressed="true">₹</button><button type="button" data-value="%" aria-label="Percent" aria-pressed="false">%</button></span><input id="discount-value" name="discount" inputmode="decimal" value="0" autocomplete="off" required></span></div>
-      <p id="discount-amount" role="status"></p>
+      <div class="line"><span>Discount on</span>
+        <span id="discount-scope" class="segments" role="group" aria-label="Discount on"><button type="button" data-value="bill" aria-pressed="true">Whole bill</button><button type="button" data-value="item" aria-pressed="false">Each item</button></span></div>
+      <div class="line" id="bill-discount"><span id="discount-amount" class="off" role="status"></span>
+        <span class="discount"><span id="discount-unit" class="segments units" role="group" aria-label="Discount in"><button type="button" data-value="₹" aria-label="Rupees" aria-pressed="true">₹</button><button type="button" data-value="%" aria-label="Percent" aria-pressed="false">%</button></span><input id="discount-value" name="discount" aria-label="Discount on the whole bill" inputmode="decimal" value="0" autocomplete="off" required></span></div>
+      <div class="line" id="item-discount" hidden><span>Item discounts</span><output id="item-discount-total"></output></div>
       <p id="discount-limit" class="low" role="status"></p>
       <div class="total"><strong>Total</strong><output id="total"></output></div>
       <fieldset class="payment"><legend>Payment</legend><label><input type="radio" name="payment" value="Cash" checked><span>Cash</span></label><label><input type="radio" name="payment" value="UPI"><span>UPI</span></label><label><input type="radio" name="payment" value="Card"><span>Card</span></label></fieldset>
@@ -222,7 +224,7 @@
     <button type="button" class="back" data-open="settings">‹ Settings</button>
     <h2>Cashier discount limit</h2>
     <form id="discount-form" class="fields">
-      <label>Largest discount a cashier can give (% of the bill)<input name="maxDiscount" type="number" min="0" max="100" step="1" required></label>
+      <label>Largest discount a cashier can give (% of the bill, or of an item)<input name="maxDiscount" type="number" min="0" max="100" step="1" required></label>
       <p>100 means no limit. Admins are not limited.</p>
       <button type="submit" class="primary">Save</button>
     </form>

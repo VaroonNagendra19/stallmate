@@ -103,16 +103,21 @@ def normalized_sale(body):
             require(isinstance(line["location"], str) and line["location"].isdigit() and len(line["location"]) <= 30)
             require(entry.get("zoho"), "A product sold from another location must come from Zoho.")
             entry["location"] = line["location"]
+        if line.get("discount"):  # agreed for this product alone
+            require(integer(line["discount"], price * quantity), "A discount is more than the price of the product.")
+            entry["discount"] = line["discount"]
         items.append(entry)
     subtotal = sum(line["price"] * line["quantity"] for line in items)
     require(subtotal <= 9_007_199_254_740_991 and integer(body["discount"], subtotal))
     discount = body["discount"]
+    per_item = any("discount" in line for line in items)
+    require(not per_item or discount == sum(line.get("discount", 0) for line in items), "The item discounts do not add up to the bill.")
     running = allocated = 0
     for line in items:
         gross = line["price"] * line["quantity"]
         running += gross
         cumulative = (discount * running + subtotal // 2) // subtotal if subtotal else 0
-        line["net"] = gross - (cumulative - allocated)
+        line["net"] = gross - (line.get("discount", 0) if per_item else cumulative - allocated)
         allocated = cumulative
     sale = {
         "id": sale_id, "device": device, "time": timestamp.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
@@ -617,6 +622,11 @@ class Handler(BaseHTTPRequestHandler):
         limit = self.server.ledger.max_discount()
         if user["role"] != "admin" and sale["discount"] * 100 > sale["subtotal"] * limit:
             problems.append((f"Cashiers can give a discount of up to {limit}%.", f"Discount above the {limit}% limit"))
+        elif user["role"] != "admin":
+            for line in sale["items"]:
+                if line.get("discount", 0) * 100 > line["price"] * line["quantity"] * limit:
+                    problems.append((f"Cashiers can give a discount of up to {limit}% on {line['name']}.",
+                                     f"Discount on {line['name']} above the {limit}% limit"))
         sync = self.server.zoho
         if not sync:
             return problems

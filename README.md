@@ -83,8 +83,9 @@ elsewhere too. Listen on `--host 0.0.0.0` only behind an HTTPS proxy.
 Admins open **Settings** for **Zoho Books** (connect, or change the location or customer), **Cashiers** and
 **Admin password**. The Zoho screen does the same as `--zoho-setup` below, without a console.
 
-At checkout the discount can be typed in rupees or, with **%**, as a percentage of the bill; receipts and Zoho get the
-rupee amount. **Cashier discount limit** sets the largest discount a cashier can give, and **Download a backup** saves a copy
+At checkout a discount is given on the **Whole bill** or on **Each item**, in rupees or, with **%**, as a percentage. In
+**Each item** every product has its own box, and an amount in rupees is off that line, not off each piece. Receipts and
+Zoho get the rupee amounts. The cashier limit counts for the bill or, in **Each item**, for every product. **Cashier discount limit** sets the largest discount a cashier can give, and **Download a backup** saves a copy
 of the whole ledger. To restore one, stop the POS, put the file in place of the ledger and start it again.
 
 New admin passwords need at least 8 characters and cashier passwords at least 6. Wrong guesses are limited for
