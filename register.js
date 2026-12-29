@@ -118,3 +118,19 @@ export function nextCatalogue(saved, answer, pending = []) {
   }
   return products;
 }
+
+/** Adds up report rows by the given key, largest first. Each group keeps its rows. */
+export function totalItems(rows, key) {
+  const groups = new Map();
+  for (const row of rows) {
+    const group = groups.get(row[key]) ?? { key: row[key], rows: [], sold: 0, returned: 0, amount: 0 };
+    group.rows.push(row);
+    group.name = key === 'cashier' ? row.cashierName : row.name;
+    group.sold += row.sold;
+    group.returned += row.returned;
+    group.amount += row.amount;
+    groups.set(row[key], group);
+  }
+  for (const group of groups.values()) group.net = group.sold - group.returned;
+  return [...groups.values()].sort((a, b) => b.net - a.net || b.amount - a.amount || String(a.name).localeCompare(String(b.name)));
+}

@@ -89,6 +89,13 @@ of the whole ledger. To restore one, stop the POS, put the file in place of the 
 New admin passwords need at least 8 characters and cashier passwords at least 6. Wrong guesses are limited for
 each internet address, so a stranger cannot lock the admin out. Behind an HTTPS proxy, start with `--trust-proxy`.
 
+## Items sold by cashier
+
+**Admin dashboard → Items sold by cashier** shows which products each cashier sold, returned and for how much, for
+today, yesterday, the last 7 days, this month or any dates up to a year. **Day by day** lists every date with sales on
+its own, and **Date** picks one of them. **Total for the period** adds all the days together. Both can be shown per
+cashier or as one table that compares cashiers, and downloaded as CSV.
+
 ## Billing without internet
 
 Cashiers and admins both have **Prepare for offline** in the menu and at the top of the checkout. With internet, press

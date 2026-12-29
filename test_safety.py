@@ -219,6 +219,34 @@ class SafetyTest(HostedCase):
         self.sync.outage = False
         self.assertEqual((self.sync.health()["state"], self.sync.health()["ready"]), ("reading", False))
 
+    def test_items_sold_by_day_cashier_and_product(self):
+        other = self.request("POST", "/api/cashiers", {"name": "Meena", "password": "meena-pass"})
+        self.assertEqual(other[0], 200)
+        meena = self.request("POST", "/api/login", {"role": "cashier", "name": "Meena", "password": "meena-pass"}, "")[2].split(";", 1)[0]
+        today = datetime.now(INDIA).date()
+        day = lambda ago: (today - timedelta(days=ago)).isoformat()
+        noon = lambda ago: datetime.combine(today - timedelta(days=ago), datetime.min.time(), INDIA).isoformat()
+        soap = {"sku": "SOAP", "name": "Soap", "price": 10000, "quantity": 1}
+        first = self.sale(quantity=3, time=noon(2), discount=5001)
+        first["items"].append(soap)
+        for sale, cookie in ((first, self.cashier), (self.sale(quantity=2, time=noon(1)), self.cashier), (self.sale(quantity=4, time=noon(1)), meena), (self.sale(time=noon(9)), meena)):
+            self.assertEqual(self.sell(sale, cookie)[0], 200)
+        self.assertEqual(self.request("POST", "/api/refunds", {"id": str(uuid4()), "saleId": first["id"], "quantities": {"PEP10": 1}, "restock": True})[0], 200)
+        get = lambda a, b, cookie=None: self.request("GET", f"/api/items-sold?from={a}&to={b}", cookie=cookie or self.admin)
+        rows = get(day(6), day(0))[1]
+        units = {(r["day"], r["cashierName"], r["sku"]): (r["sold"], r["returned"]) for r in rows}
+        self.assertEqual(units, {(day(2), "Asha", "PEP10"): (3, 0), (day(2), "Asha", "SOAP"): (1, 0), (day(1), "Asha", "PEP10"): (2, 0),
+                                 (day(1), "Meena", "PEP10"): (4, 0), (day(0), "Asha", "PEP10"): (0, 1)})
+        for ago in range(3):  # each day adds up to what the dashboard shows for it
+            history = self.request("GET", "/api/sales?day=" + day(ago))[1]
+            net = sum(s["total"] for s in history if Ledger.day(s["time"]) == day(ago)) - sum(r["total"] for s in history for r in s["returns"] if Ledger.day(r["time"]) == day(ago))
+            self.assertEqual(sum(r["amount"] for r in rows if r["day"] == day(ago)), net)
+        self.assertEqual(sum(r["sold"] for r in get(day(9), day(0))[1]), 11)
+        self.assertEqual(get(day(5), day(5))[1], [])
+        self.assertEqual(get(day(6), day(0), self.cashier)[0], 403)
+        for wrong in ((day(0), day(1)), ("", day(0)), ("2026-02-30", day(0)), ("2024-01-01", "2026-01-01"), ("1' OR 1=1", day(0))):
+            self.assertEqual(get(*[w.replace(" ", "%20") for w in wrong])[0], 400)
+
     # ---- sign-in -------------------------------------------------------------------------------
 
     def login(self, password, ip, name=None):

@@ -1,11 +1,14 @@
 """The checkout screen in a real browser, online and offline. Skipped when Playwright is not installed."""
+import json
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import zoho
-from server import Ledger, POSServer
+from server import INDIA, Ledger, POSServer, normalized_sale
 from test_zoho import STALL, FakeZoho
 
 try:
@@ -262,6 +265,74 @@ class BrowserTest(BrowserCase):
         cashier.fill("#bill [name=discount]", "35")
         self.record(cashier)
         self.assertEqual(self.problems, [])
+
+    def test_items_sold_by_cashier_day_by_day_and_in_total(self):
+        self.ledger.add_cashier("Meena", "meena-pw")
+        people = {c["name"]: {"id": c["id"], "name": c["name"]} for c in self.ledger.cashiers()}
+        today = datetime.now(INDIA).date()
+
+        def sell(name, ago, *items):
+            moment = datetime.combine(today - timedelta(days=ago), datetime.min.time(), INDIA)
+            sale = normalized_sale({"id": str(uuid4()), "device": str(uuid4()), "time": moment.isoformat(), "payment": "Cash", "discount": 0,
+                                    "items": [{"sku": sku, "name": product, "price": price, "quantity": n} for sku, product, price, n in items]})
+            sale["cashier"] = people[name]
+            with self.ledger.connect() as db:
+                db.execute("INSERT INTO sales VALUES (?, ?, ?, ?)", (sale["id"], sale["device"], Ledger.day(sale["time"]), json.dumps(sale)))
+            return sale["id"]
+        wash, balm = ("FW", "Green Tea Facewash", 17700), ("LB", "=Beetroot Lipbalm", 17700)
+        sell("Asha", 0, (*wash, 3), (*balm, 1))
+        sell("Meena", 0, (*wash, 2))
+        old = sell("Asha", 2, (*wash, 5))
+        sell("Meena", 20, (*balm, 7))
+        self.ledger.refund({"id": str(uuid4()), "saleId": old, "quantities": {"FW": 1}, "restock": False})
+        _, page = self.device("admin")
+        page.click("nav button[data-view=sales]")
+        page.click(".banner[data-open=items-report]")
+        page.wait_for_selector(".day-items")
+        cards = lambda: page.locator("#items-summary h3").all_inner_texts()
+        days = lambda: page.locator(".day-items>summary span").all_inner_texts()
+        # Last 7 days, one block for each day with sales, not one sum
+        self.assertEqual(cards(), ["10", "11", "1", "₹1,770.00"])
+        self.assertEqual(days(), ["5 items · ₹885.00", "5 items · ₹885.00"])
+        self.assertEqual(page.locator(".day-items[open]").count(), 1)
+        self.assertEqual(page.locator(".day-items[open] .heading").all_inner_texts(), ["Asha\n3 items · ₹531.00", "Meena\n2 items · ₹354.00"])
+        # one date
+        self.assertEqual(page.locator("#items-day option").count(), 3)
+        page.select_option("#items-day", (today - timedelta(days=2)).isoformat())
+        self.assertEqual((cards()[0], days()), ("5", ["5 items · ₹885.00"]))
+        page.select_option("#items-day", "")
+        # the whole period as a separate choice
+        page.click("#items-span [data-value=total]")
+        self.assertFalse(page.is_visible("#items-day"))
+        self.assertEqual(page.locator(".day-items").count(), 0)
+        self.assertEqual(page.locator("#items-list .heading").all_inner_texts(), ["Asha\n8 items · ₹1,416.00", "Meena\n2 items · ₹354.00"])
+        page.click("#items-layout [data-value=compare]")
+        self.assertEqual([row.split("\t") for row in page.locator("#items-list tr").all_inner_texts()], [
+            ["Product (sold less returned)", "Asha", "Meena", "Total"], ["Green Tea Facewash", "7", "2", "9"], ["=Beetroot Lipbalm", "1", "–", "1"], ["All products", "8", "2", "10"]])
+        # filters
+        page.fill("#items-search", "wash green")
+        self.assertEqual(cards()[0], "9")
+        page.fill("#items-search", "")
+        page.select_option("#items-cashier", label="Meena")
+        self.assertEqual(cards()[0], "2")
+        page.select_option("#items-cashier", "")
+        # chosen dates, and the file
+        page.click("#items-range [data-value=custom]")
+        page.fill("#items-dates [name=from]", (today - timedelta(days=30)).isoformat())
+        page.click("#items-dates .primary")
+        page.wait_for_selector("#items-summary h3:text-is('17')")
+        page.click("#items-span [data-value=days]")
+        self.assertEqual(len(days()), 3)
+        with page.expect_download() as download:
+            page.click("#items-export")
+        lines = Path(download.value.path()).read_text().splitlines()
+        self.assertEqual(len(lines), 6)
+        self.assertIn('"Meena","\'=Beetroot Lipbalm","LB","7","0","7","1239.00"', lines[1])
+        page.click("#items-range [data-value=yesterday]")
+        page.wait_for_selector("#items-list:has-text('No sales on these dates.')")
+        self.assertEqual(self.problems, [])
+        _, cashier = self.device()
+        self.assertFalse(cashier.is_visible("nav button[data-view=sales]"))
 
     def test_admin_dashboard_return_and_notes(self):
         _, page = self.device("admin")

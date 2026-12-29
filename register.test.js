@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addSale, addReturn, customerDetails, paise, productForBarcode, searchProducts, nextCatalogue } from './register.js';
+import { addSale, addReturn, customerDetails, paise, productForBarcode, searchProducts, nextCatalogue, totalItems } from './register.js';
 
 const product = (sku, price) => ({ sku, name: sku, price, stock: 4 });
 const identity = id => ({ id, time: '2026-12-18T06:00:00Z' });
@@ -98,4 +98,12 @@ test('a short answer while Zoho is being read never empties the saved list', () 
   assert.deepEqual(nextCatalogue(saved, answer(['FW1'], true)).map(item => item.sku), ['FW1']);
   const next = nextCatalogue([], answer(['FW1', 'SO1'], true), [{ items: [{ sku: 'FW1', quantity: 3 }] }]);
   assert.deepEqual(next.map(item => [item.sku, item.stock, item.listed]), [['FW1', 1, true], ['SO1', 0, false]]);
+});
+
+test('report rows add up per cashier and product, best seller first', () => {
+  const row = (cashier, sku, sold, returned, amount) => ({ day: '2026-12-29', cashier, cashierName: cashier.toUpperCase(), sku, name: 'Product ' + sku, sold, returned, amount });
+  const rows = [row('a', 'x', 2, 0, 200), row('b', 'x', 5, 1, 400), row('a', 'y', 0, 1, -50), row('a', 'x', 1, 0, 100)];
+  assert.deepEqual(totalItems(rows, 'cashier').map(group => [group.name, group.sold, group.returned, group.net, group.amount]), [['B', 5, 1, 4, 400], ['A', 3, 1, 2, 250]]);
+  assert.deepEqual(totalItems(rows, 'sku').map(group => [group.name, group.net]), [['Product x', 7], ['Product y', -1]]);
+  assert.deepEqual(totalItems([], 'sku'), []);
 });

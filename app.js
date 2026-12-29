@@ -1,5 +1,5 @@
 import { transaction, testStorage } from './store.js';
-import { addSale, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue } from './register.js';
+import { addSale, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue, totalItems } from './register.js';
 import { createScanner, testBarcodeReader } from './scanner.js';
 import { labelDecoder, testLabelReader } from './label.js';
 
@@ -34,6 +34,8 @@ let zohoMode = false;
 let zohoPaused = false;
 let zohoAttention = 0;
 let zohoTransfers = false;
+let itemRows; // the items report, once loaded
+let itemsRequest = 0;
 let server = navigator.onLine ? 'checking' : 'offline'; // what the POS server last did: online, unreachable or offline
 let readiness = []; // what is saved for offline billing, as last checked
 let preparing = false;
@@ -88,6 +90,11 @@ function clearDashboard() {
   byId('summary').replaceChildren();
   byId('history').replaceChildren();
   byId('export').disabled = true;
+  itemsRequest++;
+  itemRows = undefined;
+  byId('items-list').replaceChildren();
+  byId('items-summary').replaceChildren();
+  byId('items-export').disabled = true;
 }
 
 // The signed-in user is kept on the device, so the POS can be reopened without a connection.
@@ -785,6 +792,7 @@ async function openView(view) {
   if (view === 'offline' && !preparing) await checkOffline();
   if (view === 'sales') await loadDashboard();
   else clearDashboard();
+  if (view === 'items-report') await loadItems();
   if (view === 'cashiers') await loadCashiers();
   if (view === 'zoho-sync') await loadZoho();
   if (view === 'move-stock') await loadTransfers();
@@ -1053,19 +1061,185 @@ byId('refresh-sales').addEventListener('click', () => run(loadDashboard));
 byId('export').addEventListener('click', () => run(() => {
   if (role !== 'admin' || byId('export').disabled) return;
   const rows = [['Date and time (UTC)', 'Transaction', 'Receipt', 'Type', 'Payment', 'Cashier', 'Amount INR', 'Customer name', 'Customer phone', 'Customer email']];
-  // A leading apostrophe stops a spreadsheet from treating typed text such as +91… or =… as a formula.
-  const typed = value => /^[=+\-@]/.test(value ?? '') ? "'" + value : value ?? '';
   for (const entry of entries()) rows.push([entry.time, entry.id, entry.reference, entry.type, entry.payment, entry.cashier.name, (entry.total / 100).toFixed(2),
     typed(entry.customer?.name), typed(entry.customer?.phone), typed(entry.customer?.email)]);
+  downloadCsv(rows, 'TSLC-sales-' + byId('report-date').value, byId('report-cashier'));
+}));
+// A leading apostrophe stops a spreadsheet from treating typed text such as +91… or =… as a formula.
+function typed(value) { return /^[=+\-@]/.test(value ?? '') ? "'" + value : value ?? ''; }
+function downloadCsv(rows, name, cashier) {
   const csv = rows.map(row => row.map(value => '"' + String(value).replaceAll('"', '""') + '"').join(',')).join('\r\n');
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
   const link = element('a');
   link.href = url;
-  const cashier = byId('report-cashier');
-  const suffix = cashier.value ? '-' + cashier.selectedOptions[0].text.replace(/[^\p{L}\p{N}]+/gu, '-') : '';
-  link.download = 'TSLC-sales-' + byId('report-date').value + suffix + '.csv';
+  link.download = name + (cashier.value ? '-' + cashier.selectedOptions[0].text.replace(/[^\p{L}\p{N}]+/gu, '-') : '') + '.csv';
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+// ---- Items sold by cashier ----
+const itemsView = { range: 'week', span: 'days', layout: 'cashier' };
+const dayName = day => new Date(day + 'T00:00:00Z').toLocaleDateString('en-IN', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const count = value => value < 0 ? '−' + -value : String(value);
+const itemCount = value => count(value) + (Math.abs(value) === 1 ? ' item' : ' items');
+function itemsDates() {
+  const today = date(Date.now());
+  const before = days => new Date(Date.parse(today + 'T00:00:00Z') - days * 86400000).toISOString().slice(0, 10);
+  const { from, to } = byId('items-dates').elements;
+  return { today: [today, today], yesterday: [before(1), before(1)], week: [before(6), today], month: [today.slice(0, 8) + '01', today],
+    custom: [from.value, to.value] }[itemsView.range];
+}
+async function loadItems() {
+  if (role !== 'admin') return;
+  for (const [id, value] of [['items-range', itemsView.range], ['items-span', itemsView.span], ['items-layout', itemsView.layout]]) {
+    for (const choice of byId(id).children) choice.setAttribute('aria-pressed', String(choice.dataset.value === value));
+  }
+  byId('items-dates').hidden = itemsView.range !== 'custom';
+  clearDashboard();
+  const [from, to] = itemsDates();
+  if (!from || !to) return;
+  const request = itemsRequest;
+  byId('items-list').replaceChildren(element('p', 'Loading…'));
+  try {
+    const [rows, cashiers] = await Promise.all([api('items-sold?' + new URLSearchParams({ from, to })), api('cashiers')]);
+    if (request !== itemsRequest || role !== 'admin') return;
+    itemRows = rows;
+    cashierList = cashiers;
+    renderItems();
+  } catch (error) {
+    if (request !== itemsRequest) return;
+    byId('items-list').replaceChildren();
+    if (error.status === 401 || error.status === 403) await signedOut();
+    throw error;
+  }
+}
+function fillOptions(select, options) {
+  const chosen = select.value;
+  select.replaceChildren(...options.map(([value, text]) => new Option(text, value)));
+  select.value = options.some(([value]) => value === chosen) ? chosen : '';
+}
+/** The rows that match the filters above the report. */
+function chosenItems() {
+  const cashier = byId('items-cashier').value;
+  const search = byId('items-search').value.trim();
+  const rows = itemRows.filter(row => !cashier || row.cashier === cashier);
+  return search ? rows.filter(row => searchProducts([row], search).length) : rows;
+}
+function itemsTable(headings, rows, footer) {
+  const line = (values, cell) => {
+    const row = element('tr');
+    row.append(...values.map((value, index) => element(cell, value, index && /^[−-]/.test(value) ? 'low' : undefined)));
+    return row;
+  };
+  const table = element('table');
+  const head = element('thead');
+  const body = element('tbody');
+  head.append(line(headings, 'th'));
+  body.append(...rows.map(values => line(values, 'td')));
+  table.append(head, body);
+  if (footer) {
+    const foot = element('tfoot');
+    foot.append(line(footer, 'td'));
+    table.append(foot);
+  }
+  const wrap = element('div', undefined, 'table-wrap');
+  wrap.append(table);
+  return wrap;
+}
+/** The products of one day, or of the whole period. */
+function itemsBlock(rows) {
+  const cashiers = totalItems(rows, 'cashier');
+  if (itemsView.layout === 'compare') {
+    const names = cashiers.map(group => group.name);
+    const products = totalItems(rows, 'sku').map(product => [product.name,
+      ...cashiers.map(({ key }) => { const [own] = totalItems(product.rows.filter(row => row.cashier === key), 'cashier'); return own ? count(own.net) : '–'; }), count(product.net)]);
+    return [itemsTable(['Product (sold less returned)', ...names, 'Total'], products,
+      ['All products', ...cashiers.map(group => count(group.net)), count(cashiers.reduce((sum, group) => sum + group.net, 0))])];
+  }
+  return cashiers.map(group => {
+    const block = element('div', undefined, 'cashier-items');
+    const heading = element('div', undefined, 'heading');
+    heading.append(element('strong', group.name), element('span', itemCount(group.net) + ' · ' + money(group.amount)));
+    block.append(heading, itemsTable(['Product', 'Sold', 'Returned', 'Net', 'Amount'], totalItems(group.rows, 'sku').map(product =>
+      [product.name, String(product.sold), product.returned ? String(product.returned) : '–', count(product.net), money(product.amount)])));
+    return block;
+  });
+}
+function renderItems() {
+  if (!itemRows) return;
+  const names = new Map(cashierList.map(cashier => [cashier.id, cashier.name]));
+  for (const row of itemRows) names.set(row.cashier, row.cashierName);
+  fillOptions(byId('items-cashier'), [['', 'All cashiers'], ...[...names].sort((a, b) => a[1].localeCompare(b[1]))]);
+  let rows = chosenItems();
+  const daily = itemsView.span === 'days';
+  byId('items-day-label').hidden = !daily;
+  const byDay = totalItems(rows, 'day').sort((a, b) => b.key.localeCompare(a.key));
+  fillOptions(byId('items-day'), [['', 'All days (' + byDay.length + ')'], ...byDay.map(day => [day.key, dayName(day.key)])]);
+  const day = daily ? byId('items-day').value : '';
+  if (day) rows = rows.filter(row => row.day === day);
+  const sum = key => rows.reduce((total, row) => total + row[key], 0);
+  byId('items-summary').replaceChildren(...[['Net items sold', count(sum('sold') - sum('returned'))], ['Sold', String(sum('sold'))], ['Returned', String(sum('returned'))], ['Net amount', money(sum('amount'))]].map(([label, value]) => {
+    const card = element('div');
+    card.append(element('small', label), element('h3', value));
+    return card;
+  }));
+  byId('items-export').disabled = !rows.length;
+  const list = byId('items-list');
+  if (!rows.length) return list.replaceChildren(element('p', itemRows.length ? 'Nothing matches these filters.' : 'No sales on these dates.'));
+  if (!daily) {
+    const [from, to] = itemsDates();
+    return list.replaceChildren(element('h3', from === to ? dayName(from) : 'Total from ' + dayName(from) + ' to ' + dayName(to)), ...itemsBlock(rows));
+  }
+  const shown = byDay.filter(({ key }) => !day || key === day);
+  // The newest day is open; a day someone opened stays open while filters change.
+  const open = new Set([...list.querySelectorAll('details[open]')].map(node => node.dataset.day));
+  const known = shown.some(({ key }) => open.has(key));
+  list.replaceChildren(...shown.map((group, index) => {
+    const node = element('details', undefined, 'day-items');
+    node.dataset.day = group.key;
+    node.open = known ? open.has(group.key) : index === 0;
+    const heading = element('summary');
+    heading.append(element('strong', dayName(group.key)), element('span', itemCount(group.net) + ' · ' + money(group.amount)));
+    node.append(heading, ...itemsBlock(group.rows));
+    return node;
+  }));
+}
+for (const [id, key] of [['items-range', 'range'], ['items-span', 'span'], ['items-layout', 'layout']]) {
+  for (const choice of byId(id).children) {
+    choice.addEventListener('click', () => run(async () => {
+      itemsView[key] = choice.dataset.value;
+      const { from, to } = byId('items-dates').elements;
+      if (key === 'range' && itemsView.range === 'custom' && !from.value) [from.value, to.value] = [date(Date.now()), date(Date.now())];
+      if (key === 'range') await loadItems();
+      else {
+        for (const other of byId(id).children) other.setAttribute('aria-pressed', String(other === choice));
+        renderItems();
+      }
+    }));
+  }
+}
+byId('items-dates').addEventListener('submit', event => {
+  event.preventDefault();
+  run(loadItems);
+});
+for (const id of ['items-day', 'items-cashier']) byId(id).addEventListener('change', () => run(async () => renderItems()));
+byId('items-search').addEventListener('input', () => run(async () => renderItems()));
+byId('items-export').addEventListener('click', () => run(async () => {
+  if (role !== 'admin' || !itemRows) return;
+  const daily = itemsView.span === 'days';
+  const day = daily ? byId('items-day').value : '';
+  const [from, to] = day ? [day, day] : itemsDates();
+  const rows = chosenItems().filter(row => !day || row.day === day);
+  const lines = [[...(daily ? ['Date'] : ['From', 'To']), 'Cashier', 'Product', 'SKU', 'Sold', 'Returned', 'Net', 'Amount INR']];
+  const groups = daily ? totalItems(rows, 'day').sort((a, b) => a.key.localeCompare(b.key)) : [{ rows }];
+  for (const group of groups) {
+    for (const cashier of totalItems(group.rows, 'cashier')) {
+      for (const item of totalItems(cashier.rows, 'sku')) {
+        lines.push([...(daily ? [group.key] : [from, to]), typed(cashier.name), typed(item.name), typed(item.key), item.sold, item.returned, item.net, (item.amount / 100).toFixed(2)]);
+      }
+    }
+  }
+  downloadCsv(lines, 'TSLC-items-' + (from === to ? from : from + '-to-' + to) + (daily ? '' : '-total'), byId('items-cashier'));
 }));
 
 function toggleLoginName() {

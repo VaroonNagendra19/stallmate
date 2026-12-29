@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -267,6 +267,36 @@ class Ledger:
             for sale in sales:
                 sale["returns"] = self.refunds(db, sale["id"])
             return sales
+
+    def items_sold(self, first, last):
+        """Units and money per day, cashier and product. A return counts on its own day, against the cashier of the sale."""
+        with self.connect() as db:
+            db.execute("BEGIN")
+            sales = db.execute("SELECT day, payload FROM sales WHERE day BETWEEN ? AND ? ORDER BY rowid", (first, last)).fetchall()
+            refunds = db.execute("""
+                SELECT r.day, s.payload, r.payload FROM refunds r JOIN sales s ON s.id = r.sale_id
+                WHERE r.day BETWEEN ? AND ? ORDER BY r.rowid
+            """, (first, last)).fetchall()
+        totals = {}
+
+        def add(day, sale, line, sold, returned, amount):
+            cashier = sale.get("cashier") or {}
+            key = (day, cashier.get("id") or sale.get("cashierId") or "unassigned", line["sku"])
+            row = totals.setdefault(key, {"day": key[0], "cashier": key[1], "sku": key[2], "sold": 0, "returned": 0, "amount": 0})
+            row["cashierName"] = cashier.get("name") or sale.get("cashierName") or "Unassigned"
+            row["name"] = line["name"]
+            row["sold"] += sold
+            row["returned"] += returned
+            row["amount"] += amount
+        for day, payload in sales:
+            sale = json.loads(payload)
+            for line in sale["items"]:
+                add(day, sale, line, line["quantity"], 0, line["net"])
+        for day, payload, returned in refunds:
+            sale = json.loads(payload)
+            for line in json.loads(returned)["items"]:
+                add(day, sale, line, 0, line["quantity"], -line["amount"])
+        return list(totals.values())
 
     def refund(self, body):
         sale_id, refund_id = uuid(body["saleId"]), uuid(body["id"])
@@ -770,7 +800,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ClientError(404, "Page unavailable.")
         if role is None:
             raise ClientError(401, "Sign in to continue.")
-        protected = (("GET", "/api/sales"), ("POST", "/api/refunds"), ("POST", "/api/passwords"),
+        protected = (("GET", "/api/sales"), ("GET", "/api/items-sold"), ("POST", "/api/refunds"), ("POST", "/api/passwords"),
                      ("GET", "/api/cashiers"), ("POST", "/api/cashiers"), ("GET", "/api/zoho"), ("POST", "/api/zoho"),
                      ("GET", "/api/transfers"), ("POST", "/api/transfers"),
                      ("GET", "/api/zoho/connection"), ("POST", "/api/zoho/connection"),
@@ -834,6 +864,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.transfer_options()
         if action == ("POST", "/api/transfers"):
             return self.make_transfer(self.read_body())
+        if action == ("GET", "/api/items-sold"):
+            query = parse_qs(url.query)
+            try:
+                first, last = (date.fromisoformat(query.get(key, [""])[0]) for key in ("from", "to"))
+            except ValueError:
+                raise ClientError(400, "Choose both dates.") from None
+            require(first <= last, "The first date is after the last date.")
+            require((last - first).days <= 366, "Choose at most one year.")
+            return self.reply(self.server.ledger.items_sold(first.isoformat(), last.isoformat()))
         if action == ("POST", "/api/refunds"):
             self.server.ledger.refund(self.read_body())
             return self.reply({})
