@@ -216,13 +216,15 @@ class Chat:
         self.may_use()
         question = " ".join(text_of(body.get("question"), 4 * QUESTION).split())[:QUESTION]
         need(question, "Type a question first.")
-        # What was said before, kept by the person's own browser. StallMate stores no chats.
-        before = [(t["who"], text_of(t["text"], 1500)) for t in (body.get("before") if isinstance(body.get("before"), list) else [])[-6:]
-                  if isinstance(t, dict) and t.get("who") in ("person", "ai") and text_of(t.get("text"), 1500)]
         found = self.keys.get(self.user["id"])
         need(found, "Your AI is not connected. Add your key again.")
-        need(self.keys.count(self.user["id"]), f"You have asked {DAY_LIMIT} questions today. The search still works, and you can ask again tomorrow.", 429)
         p, key, _ = found
+        # What was said before, kept by the person's own browser. StallMate stores no chats. Another company's answers are left out:
+        # they can hold records, and after a change of key this company may be one that never gets them.
+        before = [(t["who"], text_of(t["text"], 1500)) for t in (body.get("before") if isinstance(body.get("before"), list) else [])[-6:]
+                  if isinstance(t, dict) and t.get("who") in ("person", "ai") and text_of(t.get("text"), 1500)
+                  and not (t["who"] == "ai" and t.get("by") not in (None, p["label"]))]
+        need(self.keys.count(self.user["id"]), f"You have asked {DAY_LIMIT} questions today. The search still works, and you can ask again tomorrow.", 429)
         self.me["most"] = 4000 if p["id"] == "groq" else 12_000
         records = self.allowed["records"] and p["records"]
         makes, looks, shown, used = changes.tools(self.me), lookups.tools(self.me) if records else [], [], []

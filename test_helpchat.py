@@ -391,6 +391,16 @@ class RecordsTest(ChatCase):
         self.assertEqual(self.tools(), {"search_help", "send_to_support", "stock"})
         self.assertIn("no such look-up", self.say("LOOK sales_totals {}", self.meena)["text"])
 
+    def test_answers_from_another_ai_are_not_handed_on(self):
+        self.post("ask/allow", {"own": True, "records": True})
+        before = [{"who": "person", "text": "sales?"}, {"who": "ai", "by": "Claude", "text": self.say("LOOK sales_totals {}")["text"]}]
+        self.say("and now?", before=before)
+        self.assertIn("net \u20b9270", json.dumps(self.ai.seen[-1]["body"], ensure_ascii=False))
+        self.key("gemini")
+        self.say("and now?", before=before)
+        self.assertNotIn("270", json.dumps(self.ai.seen[-1]["body"]["contents"]))
+        self.assertIn("by: line.by", (ROOT / "chat.js").read_text())  # the browser says whose answer it was
+
     def test_shops_are_kept_apart(self):
         other, stranger = self.open_shop("Other")
         self.key("claude", stranger, other)

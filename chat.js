@@ -74,7 +74,7 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
   async function ask(question) {
     question = question.trim();
     if (!question || busy || !help?.topics) return;
-    const before = lines.filter(line => !line.error && !line.found).map(line => ({ who: line.who, text: [line.text, ...(line.shown ?? []).map(told)].filter(Boolean).join(' ') })).slice(-6);
+    const before = lines.filter(line => !line.error && !line.found).map(line => ({ who: line.who, by: line.by, text: [line.text, ...(line.shown ?? []).map(told)].filter(Boolean).join(' ') })).slice(-6);
     box.value = '';
     lines.push({ who: 'person', text: question });
     if (!navigator.onLine) lines.push({ who: 'ai', text: NO_NET, error: true });
