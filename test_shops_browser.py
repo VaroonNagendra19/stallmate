@@ -107,7 +107,8 @@ class ShopsBrowserTest(unittest.TestCase):
         self.picture(admin, "admin")
 
         owner.click("#standing-again")
-        owner.wait_for_selector("#standing.trial")
+        owner.wait_for_selector("#register:not([hidden])")
+        self.assertTrue(owner.is_hidden("#standing"))  # 15 days left: said under Settings only
         for address, name, price in ((one, "Soap", "50"), (two, "Lamp", "900")):
             if address == two:
                 self.sign_in(owner, two)
@@ -131,6 +132,7 @@ class ShopsBrowserTest(unittest.TestCase):
         self.assertEqual(owner.locator("#products >> text=Lamp").count(), 0)
         self.picture(owner, "checkout")
         owner.click("nav [data-view=settings]")
+        owner.wait_for_selector("#standing.trial")
         self.picture(owner, "settings")
 
         owner.goto(link)

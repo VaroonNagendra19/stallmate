@@ -1051,6 +1051,7 @@ for (const tab of document.querySelectorAll('nav button')) {
   }));
 }
 /** Where the shop stands: new and waiting for approval, in its free days, or over. Our own shop has none of this. */
+let standingView = null;
 function showStanding(next, signedIn) {
   const { state: where, daysLeft, until } = next ?? {}, admin = role === 'admin';
   const day = until && new Date(until + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'long' });
@@ -1062,7 +1063,9 @@ function showStanding(next, signedIn) {
     ended: ['Billing has stopped', (plan ? 'The plan has ended.' : 'The free days are over.') + ' Write to support@zoftiq.com to go on. Your sales and products are kept.'],
     paused: ['This shop is paused', 'Write to support@zoftiq.com to start it again. Your sales and products are kept.'],
   }[where] || [];
-  byId('standing').hidden = !signedIn || !title;
+  // Early in the free days it is enough to say so under Settings; near the end it shows everywhere.
+  standingView = where === 'trial' && daysLeft > 5 ? 'settings' : null;
+  byId('standing').hidden = !signedIn || !title || !!standingView;
   byId('standing').className = 'panel ' + (where ?? '');
   byId('standing').querySelector('strong').textContent = title ?? '';
   byId('standing').querySelector('p').textContent = text ?? '';
@@ -1094,6 +1097,7 @@ async function openView(view) {
     view = 'checkout'; // both are the same page
   }
   selectView(view);
+  if (standingView) byId('standing').hidden = role !== 'admin' || view !== standingView;
   if (view === 'offline' && !preparing) await checkOffline();
   if (view === 'sales') await loadDashboard();
   else clearDashboard();
