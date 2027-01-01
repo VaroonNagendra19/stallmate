@@ -23,6 +23,11 @@ def words(value, limit, message):
     return text
 
 
+def maybe(value, limit):
+    """Where it happened and what went wrong: filled in by the help chat, or left empty."""
+    return " ".join(re.sub(r"[\x00-\x1f]", " ", value).split())[:limit] if isinstance(value, str) else ""
+
+
 def send_mail(to, subject, text):
     """Sent in the background. Without mail settings nothing is sent, and everything else works as before."""
     host, user, password = (os.environ.get(name, "") for name in ("SMTP_HOST", "SMTP_USER", "SMTP_PASS"))
@@ -54,7 +59,8 @@ class Tickets:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS tickets (
                     id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, who TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL DEFAULT '',
-                    subject TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', created TEXT NOT NULL, updated TEXT NOT NULL, unread INTEGER NOT NULL DEFAULT 0
+                    subject TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', created TEXT NOT NULL, updated TEXT NOT NULL, unread INTEGER NOT NULL DEFAULT 0,
+                    page TEXT NOT NULL DEFAULT '', trouble TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS ticket_messages (ticket INTEGER NOT NULL, time TEXT NOT NULL, ours INTEGER NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL);
             """)
@@ -78,7 +84,7 @@ class Tickets:
 
     @staticmethod
     def view(row):
-        return {**{key: row[key] for key in ("id", "name", "subject", "state", "created", "updated")}, "unread": bool(row["unread"])}
+        return {**{key: row[key] for key in ("id", "name", "subject", "state", "created", "updated", "page", "trouble")}, "unread": bool(row["unread"])}
 
     def add(self, number, ours, name, text, state):
         time = now()
@@ -106,10 +112,13 @@ class Tickets:
                 raise ClientError(429, "That is many questions for one day. Please add to one you have already sent.")
             time = now()
             with self.connect() as db:
-                number = db.execute("INSERT INTO tickets (code, who, name, email, subject, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                    (code, user["who"], user["name"], user["email"], subject, time, time)).lastrowid
+                number = db.execute("INSERT INTO tickets (code, who, name, email, subject, created, updated, page, trouble) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                    (code, user["who"], user["name"], user["email"], subject, time, time,
+                                     maybe(body.get("page"), 200), maybe(body.get("trouble"), 1000))).lastrowid
             self.add(number, False, user["name"], text, "open")
             self.tell("ticket", code)
+            if body.get("brief") is True:
+                return {"id": number}
         elif step == "reply":
             row, text = mine(), words(body.get("text"), 4000, "Write your message.")
             require(len(self.talk(row["id"])) < 200, "This one is full. Please send a new question.")

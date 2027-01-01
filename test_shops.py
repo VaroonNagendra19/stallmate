@@ -272,7 +272,7 @@ class HelpTest(ShopsCase):
         self.assertIn("Ask us", self.ask("GET", f"/s/{code}/help")[1])
         self.assertEqual([ask(who="")[0], ask(who=stranger)[0], ours(who="")[0], ours(host=None)[0]], [401, 401, 401, 404])
         self.assertEqual(ask({"action": "ask", "subject": " ", "text": "x"})[0], 400)
-        number = ask({"action": "ask", "subject": "Printer", "text": "Secret words"})[1]["tickets"][0]["id"]
+        number = ask({"action": "ask", "subject": "Printer", "text": "Secret words", "page": "Settings", "trouble": "No paper"})[1]["tickets"][0]["id"]
         self.assertEqual(self.mails[-1][:2], ("support@zoftiq.com", "StallMate: a question from Green Leaf"))
         self.assertNotIn("Secret", "".join(self.mails[-1]))
         self.assertNotIn("Printer", "".join(self.mails[-1]))
@@ -283,7 +283,7 @@ class HelpTest(ShopsCase):
         self.assertEqual(hub[:2], (200, {"companies": 2, "waiting": 0, "tickets": 1}))
         self.assertEqual(self.ask("GET", "/api/hub", host="admin.test")[0], 401)
         ticket = ours({"action": "reply", "id": number, "text": "Try again now."})[1]["ticket"]
-        self.assertEqual([ticket["company"], ticket["state"], len(ticket["messages"])], ["Green Leaf", "answered", 2])
+        self.assertEqual([ticket["company"], ticket["state"], len(ticket["messages"]), ticket["page"], ticket["trouble"]], ["Green Leaf", "answered", 2, "Settings", "No paper"])
         self.assertEqual(self.mails[-1][0], "asha@example.com")
         self.assertNotIn("Try again", self.mails[-1][2])
         self.assertTrue(ask()[1]["tickets"][0]["unread"])
@@ -292,7 +292,7 @@ class HelpTest(ShopsCase):
         self.assertEqual(ask({"action": "reply", "id": number, "text": "Thanks"})[1]["tickets"][0]["state"], "open")
         self.assertEqual(ours({"action": "close", "id": number})[1]["ticket"]["state"], "closed")
         self.server.directory.change(code, until="2020-01-01")  # the days are over: help still works
-        self.assertEqual(ask({"action": "ask", "subject": "Plan", "text": "I want to go on"})[0], 200)
+        self.assertIn("id", ask({"action": "ask", "subject": "Plan", "text": "I want to go on", "brief": True})[1])
 
 
 class ConsoleTest(ShopsCase):

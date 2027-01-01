@@ -358,11 +358,18 @@ class ShopsHandler(Handler):
             _, user = self.session()
             if not user:
                 raise ClientError(401, "Sign in to continue.")
-            owner = user["role"] == "admin"
-            asker = {"who": "admin" if owner else f"cashier {user['id']}", "name": self.row["owner"] if owner else user["name"],
-                     "email": self.row["email"] if owner else "", "all": owner}
-            return self.reply(self.server.tickets.theirs(self.row["code"], asker, self.read_body() if self.command == "POST" else {}))
+            return self.reply(self.server.tickets.theirs(self.row["code"], self.asker(user), self.read_body() if self.command == "POST" else {}))
         super().answer(url)
+
+    def asker(self, user):
+        owner = user["role"] == "admin"
+        return {"who": "admin" if owner else f"cashier {user['id']}", "name": self.row["owner"] if owner else user["name"],
+                "email": self.row["email"] if owner else "", "all": owner}
+
+    def ask_support(self, user, subject, text, page="", trouble=""):
+        """Send a question to us from this shop and return its number. The help chat can use this too. The answer shows on ./help."""
+        return self.server.tickets.theirs(self.row["code"], self.asker(user), {"action": "ask", "subject": subject, "text": text,
+                                                                               "page": page, "trouble": trouble, "brief": True})["id"]
 
     # ---- the front: open a shop, sign up, a new password ----
 

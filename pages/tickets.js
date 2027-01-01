@@ -39,6 +39,9 @@ function show(ticket) {
   byId('ticket-from').textContent = ticket.company + ' · ' + ticket.name + (ticket.email ? ' · ' + ticket.email : '');
   byId('ticket-state').textContent = STATES[ticket.state]; byId('ticket-state').className = 'pill ' + ticket.state;
   byId('ticket-switch').textContent = ticket.state === 'closed' ? 'Open again' : 'Close without an answer';
+  const where = [ticket.page && 'Page: ' + ticket.page, ticket.trouble && 'What went wrong: ' + ticket.trouble].filter(Boolean);
+  byId('ticket-where').hidden = !where.length;
+  byId('ticket-where').textContent = where.join(' · ');
   byId('ticket-talk').replaceChildren(...ticket.messages.map(message => {
     const box = make('div', '', 'said' + (message.ours ? ' ours' : ''));
     box.append(make('small', (message.ours ? 'You' : message.name) + ' · ' + when(message.time)), document.createTextNode(message.text));
