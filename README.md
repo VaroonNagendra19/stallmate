@@ -297,3 +297,6 @@ Shopify. Verify Shopify receives online-available stock only before issuing
 offline stall allocations. Keep walk-away stall receipts out of Shiprocket.
 Add backups, approved GST settings, and a tested
 multi-device allocation model before live use.
+
+## Plans
+For a shop that buys StallMate, set `POS_PLAN` to `starter`, `growth` or `business`. What each opens is in `plans.py`. Without `POS_PLAN` everything is open.

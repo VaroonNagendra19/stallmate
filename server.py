@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
+import plans
 import threadline
 import zoho
 
@@ -450,6 +451,7 @@ class POSServer(ThreadingHTTPServer):
         self.ledger = ledger
         self.zoho = zoho_sync
         self.threadline = threadline.ThreadlineSync(ledger)
+        self.plan = plans.current()
         self.passwords = ledger.credentials()
         self.sessions = {}
         self.attempts = {}
@@ -598,7 +600,7 @@ class Handler(BaseHTTPRequestHandler):
             self.server.sessions = {k: v for k, v in self.server.sessions.items() if v["expires"] > now and k != old_token}
             token = secrets.token_urlsafe(32)
             self.server.sessions[token] = {"role": role, **user, "expires": now + SESSION_DURATION}
-        self.reply({"role": role, **user}, cookie=self.cookie(token, SESSION_DURATION))
+        self.reply({"role": role, **user, **plans.describe(self.server.plan)}, cookie=self.cookie(token, SESSION_DURATION))
 
     def needs_setup(self):
         return bool(self.server.setup_code) and "admin" not in self.server.passwords
@@ -692,12 +694,23 @@ class Handler(BaseHTTPRequestHandler):
         if verify_password(password, self.server.passwords["admin"]):
             raise ClientError(400, "Use a cashier password that is different from the admin password.")
 
+    def needs_plan(self, part):
+        why = plans.missing(self.server.plan, part)
+        if why:
+            raise ClientError(403, why)
+
+    def room_for_cashier(self):
+        plan = self.server.plan
+        if plan and plan["cashiers"] is not None and sum(c["active"] for c in self.server.ledger.cashiers()) >= plan["cashiers"]:
+            raise ClientError(403, f"The {plan['name']} plan has {plan['cashiers']} cashier logins. Turn one off, or move to a bigger plan.")
+
     def save_cashier(self, body):
         """Add a cashier, or for an existing id reset the password and/or turn the account on or off."""
         cashier_id = body.get("id")
         if cashier_id is None:
             name, password = clean_name(body.get("name")), clean_password(body.get("password"), CASHIER_PASSWORD)
             self.not_admin_password(password)
+            self.room_for_cashier()
             return self.reply({"id": self.server.ledger.add_cashier(name, password)})
         cashier = self.find_cashier(uuid(cashier_id))
         password, active = body.get("password"), body.get("active")
@@ -706,6 +719,8 @@ class Handler(BaseHTTPRequestHandler):
             password = clean_password(password, CASHIER_PASSWORD)
             self.not_admin_password(password)
         require(password is not None or active is not None)
+        if active and not cashier["active"]:
+            self.room_for_cashier()
         self.server.ledger.update_cashier(cashier["id"], password=password, active=active)
         if password is not None or active is False:
             self.end_sessions(None, cashier["id"])
@@ -948,7 +963,7 @@ class Handler(BaseHTTPRequestHandler):
         role = user and user["role"]
         action = self.command, url.path
         if action == ("GET", "/api/session"):
-            return self.reply({**(user or {"role": None, **({"setup": True} if self.needs_setup() else {})}), **self.server.ledger.business()})
+            return self.reply({**(user or {"role": None, **({"setup": True} if self.needs_setup() else {})}), **self.server.ledger.business(), **(plans.describe(self.server.plan) if user else {})})
         if action == ("POST", "/api/setup"):
             return self.first_setup(self.read_body())
         if action == ("POST", "/api/login"):
@@ -970,6 +985,12 @@ class Handler(BaseHTTPRequestHandler):
                      ("GET", "/api/threadline"), ("POST", "/api/threadline"))
         if action in protected and role != "admin":
             raise ClientError(403, "Admin access required.")
+        if url.path == "/api/items-sold":
+            self.needs_plan("items-sold")
+        if action == ("POST", "/api/threadline"):
+            self.needs_plan("threadline")
+        if action == ("POST", "/api/zoho/connection"):
+            self.needs_plan("zoho")
         if action == ("POST", "/api/passwords"):
             return self.change_admin_password(self.read_body(), token)
         if action == ("GET", "/api/cashiers"):
@@ -1115,7 +1136,8 @@ def main():
             ledger.add_cashier(clean_name(name), clean_password(cashier))
         except ClientError as error:
             cli.error(str(error))
-    config = zoho.load_config(args.zoho_config)
+    plan = plans.current()
+    config = None if plans.missing(plan, "zoho") else zoho.load_config(args.zoho_config)
     sync = zoho.ZohoSync(config, ledger) if config else None
     if args.backup_dir:
         threading.Thread(target=back_up_daily, args=(ledger, args.backup_dir), daemon=True, name="backup").start()
@@ -1128,7 +1150,8 @@ def main():
             print(f"Connected through {zoho.APPS[config['app']][0]}. Stall stock and invoices sync in the background.", flush=True)
         else:
             print("Zoho not connected (stock is managed in the POS). Connect it under Settings > Zoho Books.", flush=True)
-        server.threadline.start()
+        if not plans.missing(plan, "threadline"):
+            server.threadline.start()
         print(f"StallMate is running at http://{args.host}:{args.port}", flush=True)
         try:
             server.serve_forever()

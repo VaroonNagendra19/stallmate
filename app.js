@@ -981,6 +981,20 @@ for (const tab of document.querySelectorAll('nav button')) {
     await openView(tab.dataset.view);
   }));
 }
+/** Parts that this shop's plan does not have stay on screen, closed, with the plan that opens them. */
+let plan = null;
+function showPlan(found = plan) {
+  plan = found;
+  const places = { 'items-sold': 'items-report', threadline: 'threadline-connect', zoho: 'zoho-connect' };
+  for (const [part, view] of Object.entries(places)) {
+    const needs = plan?.closed[part];
+    const banner = document.querySelector('.banner[data-open="' + view + '"]');
+    banner.disabled = !!needs;
+    if (needs) banner.querySelector('small').textContent = 'Part of the ' + needs + ' plan';
+  }
+  const people = document.querySelector('.banner[data-open="cashiers"] small');
+  if (plan?.cashiers) people.textContent = 'Your ' + plan.name + ' plan has ' + plan.cashiers + ' cashier logins';
+}
 async function openView(view) {
   setMenu(false);
   selectView(view);
@@ -988,12 +1002,14 @@ async function openView(view) {
   if (view === 'sales') await loadDashboard();
   else clearDashboard();
   if (view === 'items-report') await loadItems();
+  showPlan();
   if (view === 'cashiers') await loadCashiers();
   if (view === 'zoho-sync') await loadZoho();
   if (view === 'move-stock') await loadTransfers();
   if (view === 'settings' || view === 'zoho-connect') await loadConnection();
   if (view === 'settings' || view === 'discount-settings') await loadDiscount();
   if (view === 'settings' || view === 'threadline-connect') await loadThreadline();
+  showPlan();
   if (view === 'business-settings') byId('business-form').elements.business.value = shop().business;
 }
 for (const link of document.querySelectorAll('[data-open]')) {
@@ -1013,6 +1029,7 @@ byId('login-form').addEventListener('submit', event => {
     // Ask the browser not to clear sales that are still waiting to be sent.
     void navigator.storage?.persist?.();
     setRole(data);
+    showPlan(data.plan || null);
     await syncRegister();
     await checkOffline();
   });
@@ -2068,7 +2085,8 @@ await run(async () => {
       await transaction(data => { delete data.signOut; });
     }
     session = await api('session', undefined, CHECK_TIME);
-    await keepBusiness(session);
+      await keepBusiness(session);
+    showPlan(session.plan || null);
   } catch (error) {
     const saved = state.session;
     if (!error.offline || !saved || saved.until < Date.now()) throw error;
