@@ -25,7 +25,6 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
   const stateText = list => ({ making: list.follows ? 'Ready to sell, Sales Order being made' : 'Not in Zoho yet', closing: 'Closing: sending the invoices', closed: 'Closed ' + (list.closed ? clock(list.closed) : ''), open: '' })[list.state];
   // A quantity typed in a box: nothing counts as 0, anything but whole units as not valid.
   // Rupees typed in a box, in paise: nothing counts as no answer, anything else not valid as NaN.
-  const rupees = input => input.value.trim() === '' ? undefined : /^\d{1,8}(\.\d{1,2})?$/.test(input.value.trim()) ? Math.round(Number(input.value.trim()) * 100) : NaN;
   const whole = input => input.value.trim() === '' ? 0 : /^\d{1,6}$/.test(input.value.trim()) ? Number(input.value) : NaN;
   function cells(row, ...values) {
     for (const value of values) {
@@ -297,7 +296,6 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     byId('close-help').hidden = !closing;
     byId('tomorrow-name').hidden = closing !== 'tomorrow';
     byId('cash-count').hidden = !closing;
-    if (!closing) detail.elements.cashStart.value = detail.elements.cashCounted.value = '';
     renderCash(list);
     renderReport(list);
     detail.classList.toggle('counting', closing || ended);
@@ -365,28 +363,20 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     if (!closing) act('Print list', () => printList({ name: list.name, order: list.order, place: place(list), rows: list.lines.filter(line => line.taken).map(line => ({ ...line, left: line.left })) }));
     byId('stall-buttons').replaceChildren(...buttons);
   }
-  /** While closing, the admin sees what the cash box should hold. The cashier counts without knowing, so a gap shows. */
+  /** While closing: the money taken on this list, only to check against the cash box and the UPI and card apps. Nothing to fill in. */
   function renderCash(list) {
-    const note = byId('cash-expected');
-    if (closing) {
-      const start = rupees(detail.elements.cashStart) ?? 0;
-      const box = rupees(detail.elements.cashCounted);
-      if (Number.isNaN(start) || Number.isNaN(box)) note.textContent = 'Enter the cash as an amount, like 500 or 500.50.';
-      else if (!isAdmin() || !list.takings) note.textContent = 'Count the cash in the box. The admin sees if it matches the sales.';
-      else {
-        const expected = start + list.takings.Cash;
-        note.textContent = 'Should be ' + money(expected) + ' (' + money(start) + ' change + ' + money(list.takings.Cash) + ' cash sales). UPI ' + money(list.takings.UPI) + ', card ' + money(list.takings.Card) + '.'
-          + (box === undefined ? '' : box === expected ? ' The count matches.' : box < expected ? ' ' + money(expected - box) + ' short.' : ' ' + money(box - expected) + ' over.');
-      }
-    }
+    const box = byId('cash-count');
+    if (!closing || !list.takings) return box.replaceChildren();
+    const ways = element('div', undefined, 'cash-ways');
+    ways.append(...[['Cash', 'Cash'], ['UPI', 'UPI'], ['Card', 'Card']].map(([label, key]) => {
+      const part = element('div');
+      part.append(element('small', label), element('strong', money(list.takings[key])));
+      return part;
+    }));
+    box.replaceChildren(element('strong', 'To check before closing'), element('p', 'Money taken on this list, after returns. Cash should be in the box, on top of the change you started with.'), ways);
   }
   function cashNote(list) {
-    const cash = list.cash ?? {};
-    if (cash.counted === undefined) return list.takings && list.state !== 'open' ? ['Sales: cash ' + money(list.takings.Cash) + ', UPI ' + money(list.takings.UPI) + ', card ' + money(list.takings.Card) + '.', false] : undefined;
-    if (cash.expected === undefined) return ['Cash counted at closing: ' + money(cash.counted) + '.', false];
-    const gap = cash.counted - cash.expected;
-    return ['Cash: counted ' + money(cash.counted) + ', should be ' + money(cash.expected) + ' (' + money(cash.start ?? 0) + ' change + ' + money(list.takings.Cash) + ' cash sales). '
-      + (gap === 0 ? 'It matches.' : money(Math.abs(gap)) + (gap < 0 ? ' short.' : ' over.')) + ' UPI ' + money(list.takings.UPI) + ', card ' + money(list.takings.Card) + '.', gap < 0];
+    return list.takings && list.state !== 'open' ? ['Money taken: cash ' + money(list.takings.Cash) + ', UPI ' + money(list.takings.UPI) + ', card ' + money(list.takings.Card) + '.', false] : undefined;
   }
 
   /** A simple report over every day of the stall: sales by day, and what sold most and least. */
@@ -417,14 +407,9 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     movers.append(ranks('Best sellers', list.best), ranks('Slowest', list.slow));
     box.replaceChildren(element('h3', list.days.length > 1 ? 'Stall report: every day of this stall' : 'Stall report'), wrap, movers);
   }
-  detail.elements.cashStart.addEventListener('input', () => renderCash(find(shown)));
-  detail.elements.cashCounted.addEventListener('input', () => renderCash(find(shown)));
 
   async function finish(list, risky) {
     if ([...counted.values()].some(Number.isNaN)) throw new Error('Enter a whole number for every product you counted.');
-    const start = rupees(detail.elements.cashStart), box = rupees(detail.elements.cashCounted);
-    if (Number.isNaN(start) || Number.isNaN(box)) throw new Error('Enter the cash as an amount, like 500 or 500.50.');
-    const cash = box === undefined ? {} : { start: start ?? 0, counted: box };
     report = await api('stalls');
     const latest = find(list.id);
     if (latest?.state !== 'open' || latest.lines.length !== list.lines.length || latest.lines.some((line, index) => line.left !== list.lines[index].left)) {
@@ -446,7 +431,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       if (!confirm((risky.length ? 'A device may still hold sales that are not uploaded. Those will be invoiced separately when they arrive.\n\n' : '')
         + (sold ? 'Make the invoice for the ' + plural(sold, 'sold item') : 'Nothing was sold today. Cancel today\'s Sales Order') + ', and keep the ' + plural(units, 'unit') + ' left for “' + name + '”?')) return;
       const id = crypto.randomUUID();
-      await call({ action: 'close', id: list.id, counted: count, tomorrow: id, name, cash });
+      await call({ action: 'close', id: list.id, counted: count, tomorrow: id, name });
       report = await api('stalls');
       byId('notice').textContent = 'Today is closed' + (sold ? ' and its invoice is being made' : '') + '. This is the list for tomorrow.';
       open(id);
@@ -454,7 +439,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       return;
     }
     if (!confirm(message)) return;
-    await call({ action: 'close', id: list.id, counted: count, cash });
+    await call({ action: 'close', id: list.id, counted: count });
     closing = false;
     byId('notice').textContent = 'Stall closed. Zoho is being updated.';
     await load();

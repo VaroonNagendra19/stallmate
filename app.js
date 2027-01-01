@@ -126,7 +126,7 @@ function setRole(next) {
   user = next?.role ? next : null;
   role = user?.role;
   clearDashboard();
-  for (const id of ['receipt-dialog', 'return-dialog', 'scanner-dialog', 'label-dialog', 'cashier-password-dialog', 'held-dialog']) {
+  for (const id of ['receipt-dialog', 'return-dialog', 'scanner-dialog', 'label-dialog', 'cashier-password-dialog', 'held-dialog', 'today-dialog']) {
     if (byId(id).open) byId(id).close();
   }
   byId('receipt').replaceChildren();
@@ -787,7 +787,7 @@ function renderSales() {
     if (entry.type === 'Sale' && entry.uploadedBy) label.append(element('small', 'Uploaded by ' + entry.uploadedBy));
     if (entry.type === 'Sale' && entry.flags) label.append(element('small', 'Check: ' + entry.flags.join('. ') + '.', 'low'));
     row.append(label, element('span', money(entry.total), entry.total < 0 ? 'amount low' : 'amount'));
-    if (entry.type === 'Sale') row.append(button('Receipt', () => receipt(entry, true)));
+    if (entry.type === 'Sale') row.append(button('Show receipt', () => receipt(entry, true)));
     return row;
   }));
   if (!daily.length) byId('history').append(element('p', 'No transactions on this date.'));
@@ -826,7 +826,7 @@ function receipt(sale, allowReturn = false) {
   if (sale.split) for (const [method, amount] of paidBy(sale)) panel.append(line(method, amount, 'own-discount'));
   panel.append( element('p', 'Served by ' + cashierOf(sale).name));
   if (sale.customer) panel.append(element('p', 'Customer: ' + customerText(sale)));
-  if (sale.returns.length) panel.append(line('Refunded', sale.returns.reduce((sum, refund) => sum + refund.total, 0)));
+  if (sale.returns?.length) panel.append(line('Refunded', sale.returns.reduce((sum, refund) => sum + refund.total, 0)));
   if (sale.office) {
     const invoice = element('p', 'Zoho invoice: being made…', 'invoice-number');
     panel.append(invoice);
@@ -1261,6 +1261,36 @@ function renderHeld() {
   }));
 }
 byId('held-bills').addEventListener('click', () => byId('held-dialog').showModal());
+
+/** Today's sales by whoever is signed in: those still on this phone, then those already uploaded. */
+async function showTodaySales() {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const onPhone = (state.pending ?? []).filter(sale => new Date(sale.time).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === today)
+    .map(sale => ({ returns: [], ...sale, waiting: true }));
+  let uploaded = [];
+  let note = '';
+  try {
+    uploaded = await api('my-sales');
+  } catch {
+    note = 'No internet: only the sales still waiting on this phone are shown.';
+  }
+  const seen = new Set(onPhone.map(sale => sale.id));
+  const sales = [...onPhone, ...uploaded.filter(sale => !seen.has(sale.id))].sort((a, b) => new Date(b.time) - new Date(a.time));
+  const total = sales.reduce((sum, sale) => sum + sale.total - (sale.returns ?? []).reduce((all, refund) => all + refund.total, 0), 0);
+  byId('today-note').textContent = note || (sales.length ? (sales.length === 1 ? '1 sale' : sales.length + ' sales') + ' · ' + money(total) : '');
+  byId('today-list').replaceChildren(...sales.map(sale => {
+    const row = element('article', undefined, 'row');
+    const label = element('div');
+    const units = sale.items.reduce((sum, item) => sum + item.quantity, 0);
+    label.append(element('strong', clock(sale.time) + ' · ' + money(sale.total) + ' · ' + paidText(sale)),
+      element('small', (units === 1 ? '1 item' : units + ' items') + (sale.customer?.name ? ' · ' + sale.customer.name : '') + (sale.waiting ? ' · waiting to upload' : '')));
+    row.append(label, button('Show receipt', () => receipt(sale)));
+    return row;
+  }));
+  if (!sales.length) byId('today-list').append(element('p', 'No sales yet today.'));
+  byId('today-dialog').showModal();
+}
+byId('today-sales').addEventListener('click', () => run(showTodaySales));
 async function resumeBill(id) {
   const entry = state.held?.find(item => item.id === id);
   if (!entry) return;
@@ -1366,7 +1396,6 @@ byId('return-form').addEventListener('submit', event => {
 });
 byId('cancel-return').addEventListener('click', () => byId('return-dialog').close());
 byId('return-dialog').addEventListener('close', () => byId('return-error')?.remove());
-byId('print').addEventListener('click', () => window.print());
 byId('report-date').value = date(Date.now());
 byId('report-date').addEventListener('change', () => run(loadDashboard));
 byId('refresh-zoho-sync').addEventListener('click', () => run(loadZoho));

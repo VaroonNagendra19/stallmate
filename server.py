@@ -806,11 +806,9 @@ class Handler(BaseHTTPRequestHandler):
         money = {"held": {"bills": len(held), "amount": sum(sale["total"] for sale in held)}}
         if user["role"] != "admin":
             money = {}
-            for entry in lists:  # takings are for the admin
-                # Takings are for the admin. The cashier counts the cash box without knowing what it should hold.
+            for entry in lists:
+                # Sales figures are for the admin. The cash, UPI and card totals stay, so anyone closing can check the box.
                 entry.pop("amount")
-                entry.pop("takings")
-                entry["cash"].pop("expected", None)
                 for day in entry["days"]:
                     day.pop("amount")
         self.reply({
@@ -864,17 +862,12 @@ class Handler(BaseHTTPRequestHandler):
                 with self.server.selling:
                     sync.lists.change(list_id, wanted, only_more=user["role"] != "admin")
             elif action == "close":
-                counted, tomorrow, cash = quantities("counted", 0), None, {}
-                require(isinstance(body.get("cash", {}), dict), "Enter the cash as an amount.")
-                for key in ("start", "counted"):  # rupees in the cash box, in paise; both are optional
-                    if body.get("cash", {}).get(key) is not None:
-                        require(integer(body["cash"][key], 100_000_000_00), "Enter the cash as an amount.")
-                        cash[key] = body["cash"][key]
+                counted, tomorrow = quantities("counted", 0), None
                 if body.get("tomorrow"):
                     tomorrow = (uuid(body["tomorrow"]), name())
                     require(not sync.lists.get(tomorrow[0]), "That list exists already.")
                 with self.server.selling:
-                    sync.lists.close(list_id, counted, user["name"], tomorrow, cash)
+                    sync.lists.close(list_id, counted, user["name"], tomorrow)
             elif action == "retry":
                 sync.lists.retry(list_id)
             else:
@@ -967,6 +960,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply([{k: c[k] for k in ("id", "name", "active")} for c in self.server.ledger.cashiers()])
         if action == ("POST", "/api/cashiers"):
             return self.save_cashier(self.read_body())
+        if action == ("GET", "/api/my-sales"):
+            # Today's sales by the signed-in person, so anyone can look back at what was sold.
+            today = datetime.now(INDIA).strftime("%Y-%m-%d")
+            return self.reply([sale for sale in self.server.ledger.history(today)
+                               if (sale.get("cashier") or {}).get("id") == user.get("id")
+                               and datetime.fromisoformat(sale["time"]).astimezone(INDIA).strftime("%Y-%m-%d") == today])
         if action == ("GET", "/api/sales"):
             day = parse_qs(url.query).get("day", [""])[0]
             require(re.fullmatch(r"\d{4}-\d{2}-\d{2}", day))

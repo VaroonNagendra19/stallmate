@@ -16,8 +16,8 @@ import zoho
 SMALL_BILL = 200_00  # paise: with an invoice for each bill, smaller ones still share one (CGST section 31(3)(b), rule 46)
 DONE = ("paid", "review", "skipped")
 COLUMNS = ("id", "name", "location", "lines", "state", "order_id", "order_number", "own", "created", "created_by", "closing", "closed",
-           "closed_by", "counted", "netted", "released", "message", "attempts", "next_try", "follows", "cash")
-JSON_COLUMNS = ("lines", "counted", "netted", "cash")
+           "closed_by", "counted", "netted", "released", "message", "attempts", "next_try", "follows")
+JSON_COLUMNS = ("lines", "counted", "netted")
 
 
 def problem(message, retry=False):
@@ -45,8 +45,6 @@ class StallLists:
             have = {row[1] for row in db.execute("PRAGMA table_info(stall_lists)")}
             if "follows" not in have:
                 db.execute("ALTER TABLE stall_lists ADD COLUMN follows TEXT")
-            if "cash" not in have:  # what was counted in the cash box at closing
-                db.execute("ALTER TABLE stall_lists ADD COLUMN cash TEXT NOT NULL DEFAULT '{}'")
 
     # ---- reading ---------------------------------------------------------------------------
 
@@ -142,11 +140,8 @@ class StallLists:
         for sale in sales:  # money in, less what was handed back, by way of payment
             for method, amount in zoho.paid_by(sale, sale["total"] - sum(refund["total"] for refund in sale["returns"])).items():
                 takings[method] += amount
-        cash = dict(entry["cash"])
-        if cash:
-            cash["expected"] = cash.get("start", 0) + takings["Cash"]
         return {**{key: entry[key] for key in ("id", "name", "state", "created", "closing", "closed", "message", "counted", "follows")},
-                "takings": takings, "cash": cash, **self.event(entry),
+                "takings": takings, **self.event(entry),
                 "order": entry["order_number"], "location": entry["location"], "locationName": names.get(entry["location"], ""),
                 "lines": self.figures(entry, sales), "bills": len(sales), "amount": money,
                 "invoices": len({states[sale["id"]]["invoice"] for sale in sales if sale["id"] in states and states[sale["id"]]["invoice"]}),
@@ -385,7 +380,7 @@ class StallLists:
         return {"days": [{"day": day, **figures} for day, figures in sorted(days.items())],
                 "best": best, "slow": [row for row in ranked[::-1] if row not in best][:3]}
 
-    def close(self, list_id, counted, by, tomorrow=None, cash=None):
+    def close(self, list_id, counted, by, tomorrow=None):
         """Stops selling from the list. The background worker does the rest, so a slow Zoho holds nobody up.
 
         "tomorrow" is the id and name of a list that goes on with what was counted. It can be sold from at once; its
@@ -402,8 +397,7 @@ class StallLists:
                 db.execute("""INSERT INTO stall_lists (id, name, location, lines, state, created, created_by, follows)
                               VALUES (?, ?, ?, ?, 'making', ?, ?, ?)""", (*tomorrow, entry["location"], json.dumps(lines), zoho.now(), by, list_id))
         netted = [refund["id"] for sale in self.sales(list_id) for refund in sale["returns"]]
-        self.save(list_id, state="closing", closing=zoho.now(), closed_by=by, counted=counted, netted=netted, message=None, attempts=0, next_try=0,
-                  cash=cash or {})
+        self.save(list_id, state="closing", closing=zoho.now(), closed_by=by, counted=counted, netted=netted, message=None, attempts=0, next_try=0)
         self.sync.wake.set()
         return entry
 

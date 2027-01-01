@@ -484,7 +484,7 @@ class BrowserTest(BrowserCase):
         self.add(page, "Peppermint", 2)
         self.record(page)
         page.click("nav button[data-view=sales]")
-        page.click("#history button:has-text('Receipt')")
+        page.click("#history button:has-text('Show receipt')")
         page.click("#receipt button:has-text('Record a return')")
         page.fill("#return-lines input", "1")
         page.click("#return-form [type=submit]")
@@ -493,6 +493,36 @@ class BrowserTest(BrowserCase):
         with page.expect_download() as download:
             page.click("#export")
         self.assertEqual(len(Path(download.value.path()).read_text().splitlines()), 3)
+        self.assertEqual(self.problems, [])
+
+    def test_todays_sales_show_each_receipt_online_and_offline(self):
+        context, page = self.device()
+        self.add(page, "Peppermint", 2)
+        self.record(page)
+        self.uploaded(page)
+        context.set_offline(True)
+        self.add(page, "Lavender")
+        self.record(page)
+        page.click("#today-sales")
+        page.wait_for_selector("#today-dialog[open]")
+        self.assertIn("No internet", page.inner_text("#today-note"))
+        self.assertEqual(page.locator("#today-list .row").count(), 1)  # only the one still on the phone
+        self.assertIn("waiting to upload", page.inner_text("#today-list"))
+        page.click("#today-dialog form button")
+        context.set_offline(False)
+        self.uploaded(page)
+        page.click("#today-sales")
+        page.wait_for_selector("#today-list .row >> nth=1")
+        self.assertIn("2 sales", page.inner_text("#today-note"))
+        page.click("#today-list .row:has-text('2 items') button:has-text('Show receipt')")
+        self.assertIn("2 × Peppermint", page.inner_text("#receipt"))
+        self.assertEqual(page.locator("#receipt-dialog button:has-text('Print')").count(), 0)
+        page.click("#receipt-dialog form button")
+        page.click("#today-dialog form button")
+        _, admin = self.device("admin")
+        admin.click("#today-sales")
+        admin.wait_for_selector("#today-dialog[open]")
+        self.assertIn("No sales yet today", admin.inner_text("#today-list"))  # each person sees their own
         self.assertEqual(self.problems, [])
 
 

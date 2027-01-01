@@ -469,18 +469,16 @@ class DayInvoiceTest(StallListTest):
         self.assertIn("UPI ₹300.00 and Card ₹400.00", invoice["notes"])
         self.assertEqual(sorted((p["payment_mode"], p["amount"]) for p in self.fake.payments), [("Bank Transfer", 300.0), ("Credit Card", 400.0)])
 
-    def test_the_cash_count_shows_the_admin_any_gap(self):
+    def test_closing_needs_no_cash_count_and_shows_the_takings_to_check(self):
         stall = self.make({PEPPERMINT: 10})
         self.sell(stall, [(PEP, 2)])                                        # ₹700 cash
         self.sell(stall, [(PEP, 1)], payment="Split", split={"Cash": 5000, "UPI": 30000})
         kept = self.sell(stall, [(PEP, 1)])[2]
         self.give_back(kept, {"PEP10": 1})                                  # ₹350 handed back
-        self.assertEqual(self.act("close", cookie=self.cashier, id=stall, counted={}, cash={"counted": "lots"})[0], 400)
-        self.assertEqual(self.act("close", cookie=self.cashier, id=stall, counted={}, cash={"start": 100000, "counted": 170000}), (200, {}))
-        cash = self.report(stall)["cash"]
-        self.assertEqual(cash, {"start": 100000, "counted": 170000, "expected": 175000})  # ₹50 short
         seen = next(entry for entry in self.request("GET", "/api/stalls", self.cashier)[1]["lists"] if entry["id"] == stall)
-        self.assertEqual((seen["cash"], "takings" in seen), ({"start": 100000, "counted": 170000}, False))
+        self.assertEqual((seen["takings"], "amount" in seen), ({"Cash": 75000, "UPI": 30000, "Card": 0}, False))
+        self.assertEqual(self.act("close", cookie=self.cashier, id=stall, counted={}), (200, {}))
+        self.assertNotIn("cash", self.report(stall))
 
     def test_the_stall_report_covers_every_day(self):
         first = self.make({PEPPERMINT: 10, LAVENDER: 4})

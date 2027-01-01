@@ -77,7 +77,7 @@
       <div id="products" class="products"></div>
     </div>
     <form id="bill" class="panel">
-      <h2>Current sale</h2>
+      <div class="bill-head"><h2>Current sale</h2><button type="button" id="today-sales">Today's sales</button></div>
       <button type="button" id="held-bills" class="held" hidden></button>
       <div id="cart"></div>
       <div class="line"><span>Subtotal</span><output id="subtotal"></output></div>
@@ -144,13 +144,9 @@
     <div id="stall-message"></div>
     <div id="stall-summary" class="summary"></div>
     <form class="fields">
-      <div id="cash-count" hidden>
-        <label>Change you started with (₹)<input name="cashStart" inputmode="decimal" autocomplete="off" placeholder="0"></label>
-        <label>Cash in the box now (₹)<input name="cashCounted" inputmode="decimal" autocomplete="off" placeholder="Optional"></label>
-        <p id="cash-expected" role="status"></p>
-      </div>
+      <div id="cash-count" class="cash-check" hidden></div>
       <label id="tomorrow-name" hidden>Name of tomorrow's list<input name="tomorrow" maxlength="60" autocomplete="off"></label>
-      <p id="close-help" hidden>Count what is left on the table and correct any number that differs. Products that are missing are not invoiced; they are noted here.</p>
+      <p id="close-help" hidden>The numbers left are already filled in, so you can close straight away. Change a number only if what is on the table is different.</p>
       <div class="table-wrap"><table class="stall-table"><thead></thead><tbody></tbody></table></div>
       <div id="stall-devices"></div>
       <div id="stall-report"></div>
@@ -355,7 +351,8 @@
 <dialog id="label-dialog" aria-labelledby="label-title"><h2 id="label-title">Scan a product label</h2><video playsinline muted hidden></video><p role="status"></p><button type="button">Close scanner</button><div id="label-matches" aria-live="polite"></div></dialog>
 <dialog id="held-dialog"><h2>Bills on hold</h2><p>They are kept on this device only. Stock is taken off when the bill is recorded.</p><div id="held-list"></div><form method="dialog" class="actions"><button>Close</button></form></dialog>
 <section id="print-area" hidden></section>
-<dialog id="receipt-dialog"><div id="receipt"></div><form method="dialog" class="actions"><button>Close</button><button type="button" id="print" class="primary">Print receipt</button></form></dialog>
+<dialog id="receipt-dialog"><div id="receipt"></div><form method="dialog" class="actions"><button class="primary">Close</button></form></dialog>
+<dialog id="today-dialog"><h2>Today's sales</h2><p id="today-note"></p><div id="today-list"></div><form method="dialog" class="actions"><button>Close</button></form></dialog>
 <dialog id="cashier-password-dialog"><form id="cashier-password-form" class="fields"><h2>Reset password</h2><p id="cashier-password-for"></p><label>New password (at least 6 characters)<input name="password" type="password" minlength="6" autocomplete="new-password" required></label><label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required></label><p id="cashier-password-error" role="alert"></p><div class="actions"><button type="button" id="cancel-cashier-password">Cancel</button><button type="submit" class="primary">Save password</button></div></form></dialog>
 <dialog id="return-dialog"><form id="return-form" class="fields"><h2>Record return</h2><p>Issue the refund in your payment service before recording it here.</p><div id="return-lines"></div><label class="check"><input type="checkbox" name="restock"> Restock on the device that recorded the sale</label><div class="actions"><button type="button" id="cancel-return">Cancel</button><button type="submit" class="primary">Record refund</button></div></form></dialog>
 </body>
