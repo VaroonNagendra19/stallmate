@@ -297,6 +297,8 @@ class ZohoSync:
             # A pause lasts until the admin resumes it, even if the POS is restarted.
             self.client.paused = db.execute("SELECT 1 FROM meta WHERE key='zoho_paused'").fetchone() is not None
         self.lists = stalls.StallLists(self)
+        if old and old[0] != target:
+            self.lists.drop_groups()
 
     @property
     def can_transfer(self):
@@ -399,13 +401,21 @@ class ZohoSync:
                 WHERE COALESCE(z.state, 'pending') != 'skipped' AND (z.posted IS NULL OR z.posted > ?) AND s.day >= ?
                     AND s.id NOT IN (SELECT sale_id FROM stall_sales WHERE late=0)
             """, (oldest, first_day)).fetchall()
+        settled = self.lists.settled_refunds() if any(posted is None for _, posted in rows) else set()
         for payload, posted in rows:
             sale = json.loads(payload)
             if sale["time"] < since:
                 continue
+            back = {}
+            if posted is None and settled:
+                # Brought back before it was invoiced: it can be sold again.
+                with self.ledger.connect() as db:
+                    for refund in self.ledger.refunds(db, sale["id"]):
+                        for line in refund["items"] if refund["restock"] and refund["id"] in settled else ():
+                            back[line["sku"]] = back.get(line["sku"], 0) + line["quantity"]
             for line in sale["items"]:
                 key = (line.get("zoho") or line["sku"], line.get("location") or stall)
-                result.setdefault(key, []).append((posted, line["quantity"]))
+                result.setdefault(key, []).append((posted, line["quantity"] - back.get(line["sku"], 0)))
         return result
 
     @staticmethod
@@ -676,15 +686,15 @@ class ZohoSync:
 
     # ---- sales -----------------------------------------------------------------------------
 
-    def queue(self):
-        """Sales to post: new ones since Zoho was connected, plus any due for a retry."""
+    def queue(self, unsent=False):
+        """Sales to post: new ones since Zoho was connected, plus any due for a retry. "unsent": only those with no invoice begun."""
         with self.ledger.connect() as db:
             since, = db.execute("SELECT value FROM meta WHERE key='zoho_since'").fetchone()
             rows = db.execute("""
                 SELECT s.payload FROM sales s LEFT JOIN zoho_sales z ON z.sale_id = s.id
                 WHERE (z.state IS NULL OR (z.state NOT IN ('paid', 'skipped', 'review') AND z.next_try <= ?))
                     AND s.id NOT IN (SELECT sale_id FROM stall_sales WHERE late=0)
-            """, (time.time(),)).fetchall()
+            """ + ("AND z.invoice_id IS NULL AND s.id NOT IN (SELECT sale_id FROM group_sales)" if unsent else ""), (time.time(),)).fetchall()
         sales = [json.loads(row[0]) for row in rows]
         return [sale for sale in sales if sale["time"] >= since]
 
@@ -778,9 +788,12 @@ class ZohoSync:
             self.record(sale["id"], state="paid", invoice_total=total, message=None)
 
     def post_pending(self):
+        held = {sale["id"] for sale in self.lists.held()}
+        grouped = self.lists.grouped()
         for sale in self.queue():
-            if self.stop.is_set() or not self.try_sale(sale):
+            if sale["id"] not in held and sale["id"] not in grouped and (self.stop.is_set() or not self.try_sale(sale)):
                 return
+        self.lists.work_days()
         self.lists.work()
 
     def try_sale(self, sale, links=None):
@@ -811,18 +824,29 @@ class ZohoSync:
             self.outage = False
             with self.ledger.connect() as db:
                 db.execute("UPDATE zoho_sales SET next_try=0 WHERE state='retrying'")
+                for table in ("group_invoices", "stall_lists"):
+                    db.execute(f"UPDATE {table} SET next_try=0 WHERE next_try < 1e300")
             self.wake.set()
 
     def retry(self, sale_id):
         self.record(sale_id, state="pending", attempts=0, next_try=0, message=None)
+        reference, _ = self.lists.group_of(sale_id)
+        if reference:
+            self.lists.save_group(reference, attempts=0, next_try=0)
         self.client.resume()
         self.wake.set()
 
     def mark_checked(self, sale_id):
         """The admin checked the total, or entered the sale in Zoho by hand."""
-        self.record(sale_id, state="paid", message="Checked by admin.")
-        with self.ledger.connect() as db:
-            db.execute("UPDATE zoho_sales SET posted=? WHERE sale_id=? AND posted IS NULL", (now(), sale_id))
+        sales = [sale_id]
+        reference, done = self.lists.group_of(sale_id)
+        if reference and not done:  # the whole invoice was entered by hand
+            sales = [sale["id"] for group in self.lists.groups("g.reference=?", reference) for sale in group["sales"]]
+            self.lists.save_group(reference, done=1)
+        for sale_id in sales:
+            self.record(sale_id, state="paid", message="Checked by admin.")
+            with self.ledger.connect() as db:
+                db.execute("UPDATE zoho_sales SET posted=? WHERE sale_id=? AND posted IS NULL", (now(), sale_id))
 
     def statuses(self, sale_ids):
         if not sale_ids:
@@ -836,10 +860,16 @@ class ZohoSync:
     def summary(self):
         with self.ledger.connect() as db:
             counts = dict(db.execute("SELECT state, COUNT(*) FROM zoho_sales GROUP BY state").fetchall())
-            later = db.execute("SELECT COUNT(*) FROM zoho_sales WHERE state='retrying' AND next_try > ?", (time.time(),)).fetchone()[0]
+            later = db.execute("SELECT COUNT(*) FROM zoho_sales WHERE state='retrying' AND next_try > ? AND sale_id NOT IN (SELECT sale_id FROM group_sales)",
+                               (time.time(),)).fetchone()[0]
+            shared = db.execute("""SELECT COUNT(*) FROM group_sales s JOIN group_invoices g ON g.reference = s.reference
+                                   WHERE g.done=0 AND g.list_id IS NULL""").fetchone()[0]
             stuck = db.execute("SELECT COUNT(*) FROM zoho_sales WHERE state='retrying' AND attempts >= ?", (ALERT_ATTEMPTS,)).fetchone()[0]
-        waiting = len(self.queue()) + later
+        held = len(self.lists.held())  # not late: they wait for the end of the day on purpose
+        grouped = self.lists.grouped()
+        waiting = sum(sale["id"] not in grouped for sale in self.queue()) - held + later + shared
         return {
+            "held": held,
             "connected": True, "catalog": self.status["catalog"], "catalogError": self.status["catalog_error"],
             "refreshing": self.status["refreshing"], "paused": self.paused, "waiting": waiting,
             "attention": counts.get("error", 0) + counts.get("review", 0) + stuck, "posted": counts.get("paid", 0),

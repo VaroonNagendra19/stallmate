@@ -144,12 +144,15 @@ on each device. When Zoho is connected:
   stays on after a restart. Selling continues from the shared stock last read;
   sales wait and are sent after **Resume Zoho sync**, which also re-reads
   stock. **Move stock** is unavailable while paused.
-- **Stall lists** (admin) hold the stock taken to one stall as a **Sales Order** under the stall customer, from any Zoho
-  location. Making a list reserves the stock; sales come off the list and are not sent to Zoho yet. **Close stall** cuts
-  the order down to what was sold, so the rest is free again, and then invoices each bill against it. Bills under ₹200
-  without customer details share one invoice per day. Returns given before closing are simply not invoiced. An open Sales
-  Order made in Zoho can also be used. Sellers choose the list above the products; it also works offline. A sale that
-  arrives after closing is kept, marked and invoiced by itself. Batch numbers are not sent to Zoho.
+- **Invoices** are made once for the day, not for each customer. A stall list is invoiced when the admin closes it, one
+  invoice per day of sales with a payment for each payment method. Sales without a list are invoiced after midnight or with
+  **Invoice them now**. Under **Settings > Zoho invoices** the admin can choose an invoice for each bill instead. Customer
+  names and numbers stay in StallMate and never show on a shared invoice. Returns given before the invoice are left out of it.
+- **Stall lists** hold the stock taken to one stall as a **Sales Order** under the stall customer, from any Zoho location.
+  Admins and cashiers can make one, by typing or by scanning product labels, or use an open Sales Order made in Zoho.
+  Making a list reserves the stock; sales come off the list at once. **Close stall** (admin) cuts the order down to what
+  was sold, so the rest is free again, and invoices it. Sellers choose the list above the products; it also works
+  offline. A sale that arrives after closing is kept, marked and invoiced separately. Batch numbers are not sent to Zoho.
 - Refunds are **not** sent to Zoho automatically. They are listed under
   **Zoho sync → Refunds to enter in Zoho**: create the sales return and credit
   note in Zoho, then click **Entered in Zoho**.
@@ -232,9 +235,9 @@ a real event.
 
 ## Customer details (optional)
 
-Open **Customer details** in the bill to add a name, phone number or email. They
-appear on the receipt, in the admin's sales list and CSV export, and in the notes
-of the Zoho invoice. The invoice stays under the walk-in customer, and nothing is
+The bill has boxes above **Record sale** for the customer's name and contact number. They
+appear on the receipt, in the admin's sales list and CSV export, and, with an
+invoice for each bill, in the notes of the Zoho invoice. The invoice stays under the walk-in customer, and nothing is
 sent to the customer.
 
 ## Scan a barcode at checkout

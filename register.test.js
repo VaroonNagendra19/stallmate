@@ -1,3 +1,4 @@
+import { useStock } from './register.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { addSale, addReturn, customerDetails, paise, productForBarcode, searchProducts, nextCatalogue, totalItems, billDiscount } from './register.js';
@@ -131,4 +132,25 @@ test('a discount on single items stays on those items', () => {
   addSale(none, new Map([['tea', 1]]), new Map([['tea', 0]]), 'Cash', false, { id: 'b' });
   assert.deepEqual([none.sales[0].discount, none.sales[0].total], [0, 1000]);
   assert.throws(() => addSale(stock(), new Map([['tea', 1]]), new Map([['tea', 1001]]), 'Cash', false, { id: 'c' }), /more than its price/);
+});
+
+test('a device moves to the first stall list, and asks when there are several', () => {
+  const list = id => ({ id, products: [{ sku: id, stock: 1 }] });
+  const state = { mainProducts: [{ sku: 'main', stock: 9 }], lists: [] };
+  const sku = () => state.products.map(product => product.sku).join();
+  useStock(state);
+  assert.equal(sku(), 'main');
+  state.lists = [list('a')];
+  useStock(state);
+  assert.deepEqual([state.list, sku()], ['a', 'a']);
+  useStock(state, 'main');
+  useStock(state);
+  assert.deepEqual([state.list, sku()], ['main', 'main']);
+  state.lists = [];
+  useStock(state);
+  state.lists = [list('b'), list('c')];
+  useStock(state);
+  assert.deepEqual([state.list, sku()], [undefined, '']);
+  useStock(state, 'c');
+  assert.equal(sku(), 'c');
 });

@@ -2,11 +2,14 @@
 import unittest
 
 from test_browser import READ, BrowserCase, sync_playwright
+from test_offline import CAMERA
 from test_zoho import MAIN, STALL
 
 
 @unittest.skipUnless(sync_playwright, "needs playwright")
 class StallListScreens(BrowserCase):
+    invoice_per = "day"
+
     def new_list(self, page, name, units, place="Stall"):
         page.click("nav [data-view=stall-lists]")
         page.click("#new-stall")
@@ -21,16 +24,21 @@ class StallListScreens(BrowserCase):
         page.wait_for_selector("#stall-about:has-text('Closed')", timeout=20_000)
 
     def test_from_making_the_list_to_closing_the_stall(self):
+        context, page = self.device()  # already selling before the list is made
+        page.wait_for_selector(".product:has-text('12 left')")
         _, admin = self.device("admin")
         self.new_list(admin, "Phoenix Mall", {"Peppermint Oil 10ml": 6, "Lavender Oil 10ml": 2})
         order = next(iter(self.fake.orders.values()))
         self.assertEqual((order["status"], sorted(line["quantity"] for line in order["line_items"])), ("open", [2, 6]))
-        context, page = self.device()
         # The only open stall is chosen by itself, and shows what is on the list, not the whole location.
-        page.wait_for_selector("#sell-from:visible")
+        page.wait_for_selector("#sell-from:visible", timeout=40_000)
         page.wait_for_selector(".product:has-text('6 left')")
         self.add(page, "Peppermint", 2)
-        self.record(page)
+        page.fill("#bill [name=customerName]", "Priya")
+        page.fill("#bill [name=customerPhone]", "98765 43210")
+        page.click("#bill [type=submit]")
+        page.wait_for_selector("#receipt:has-text('Customer: Priya · 98765 43210')")
+        page.click("#receipt-dialog button:has-text('Close')")
         page.wait_for_selector(".product:has-text('4 left')")
         context.set_offline(True)
         self.add(page, "Lavender")
@@ -44,14 +52,14 @@ class StallListScreens(BrowserCase):
         admin.get_by_label("Counted units of Peppermint Oil 10ml").fill("3")
         self.add(page, "Lavender")  # sold while the admin counts
         self.record(page)
-        admin.click("#stall-buttons button:has-text('Close and make the invoices')")
+        admin.click("#stall-buttons button:has-text('Close and make the invoice')")
         admin.wait_for_selector("#notice:has-text('Something changed while you were counting')")
         self.assertEqual(self.fake.invoices, {})
         admin.get_by_label("Counted units of Peppermint Oil 10ml").fill("3")
         self.assertIn("1 missing", admin.inner_text("#stall-detail tbody"))
-        admin.click("#stall-buttons button:has-text('Close and make the invoices')")
+        admin.click("#stall-buttons button:has-text('Close and make the invoice')")
         self.closed(admin)
-        self.assertEqual(sorted(i["total"] for i in self.fake.invoices.values()), [400.0, 400.0, 700.0])
+        self.assertEqual([i["total"] for i in self.fake.invoices.values()], [1500.0])  # one for all three customers
         self.assertEqual((self.fake.items["11"]["stock"][STALL], self.fake.free("11", STALL), self.fake.free("12", STALL)), (10, 10, 3))
         # The cashier's phone goes back to the stall location by itself.
         page.wait_for_selector("#sell-from", state="hidden", timeout=40_000)
@@ -99,12 +107,54 @@ class StallListScreens(BrowserCase):
         admin.wait_for_selector("#stall-summary:has-text('8')")
         admin.click("#stall-buttons button:has-text('Close stall')")
         admin.get_by_label("Counted units of Peppermint Oil 10ml").fill("7")
-        admin.click("#stall-buttons button:has-text('Close and make the invoices')")
+        admin.click("#stall-buttons button:has-text('Close and make the invoice')")
         self.closed(admin)
         admin.click("#stall-detail .back")
         admin.click("#new-stall")
         admin.select_option("#stall-form [name=copy]", label="What was left from Saturday")
         self.assertEqual(admin.get_by_label("Units to take of Peppermint Oil 10ml").input_value(), "7")
+
+    def test_a_cashier_makes_a_list_by_scanning_labels(self):
+        context = self.browser.new_context(permissions=["camera"])
+        self.addCleanup(context.close)
+        context.add_init_script(CAMERA)
+        page = context.new_page()
+        page.set_default_timeout(20_000)
+        page.goto(self.url)
+        self.sign_in(page)
+        page.click("nav [data-view=stall-lists]")
+        self.assertTrue(page.is_visible("#adopt-stall"))
+        page.click("#new-stall")
+        page.fill("#stall-form [name=name]", "Adyar")
+        page.evaluate("show => { window.show = show; }", {"kind": "label", "text": ["Peppermint", "Oil"], "hide": 0})
+        page.click("#scan-stall-label")
+        units = page.get_by_label("Scanned units of Peppermint Oil 10ml")
+        units.wait_for(timeout=60_000)
+        units.fill("99")
+        page.click(".pick:has-text('Peppermint') button")
+        self.assertIn("Only 12 free there", page.inner_text("#label-matches"))
+        units.fill("4")
+        page.evaluate("show => { window.show = show; }", {"kind": "label", "text": ["Lavender", "Oil"], "hide": 0})
+        page.wait_for_timeout(1500)
+        self.assertEqual(units.input_value(), "4")  # the next label does not replace what is being typed
+        page.click(".pick:has-text('Peppermint') button")
+        lavender = page.get_by_label("Scanned units of Lavender Oil 10ml")
+        lavender.wait_for(timeout=60_000)
+        lavender.fill("2")
+        page.click(".pick:has-text('Lavender') button")
+        page.click("#label-dialog button:has-text('Close scanner')")
+        self.assertEqual(page.inner_text("#stall-form [role=status]"), "2 products, 6 units")
+        page.click("#stall-form .primary")
+        page.wait_for_selector("#stall-title:text-is('Adyar')")
+        order, = self.fake.orders.values()
+        self.assertEqual({line["item_id"]: line["quantity"] for line in order["line_items"]}, {"11": 4, "12": 2})
+        self.assertEqual(page.locator("#stall-buttons button").count(), 0)  # closing is for the admin
+        page.click("#stall-detail .back")
+        page.wait_for_selector(".stall:has-text('Adyar')")
+        # The scanner of the bill is not affected.
+        page.click("nav [data-view=checkout]")
+        page.click("#scan-label")
+        page.wait_for_selector("#label-matches .product:enabled", timeout=60_000)
 
     def test_the_pages_fit_phones_and_computers(self):
         _, page = self.device("admin")

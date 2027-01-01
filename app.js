@@ -144,7 +144,6 @@ function setRole(next) {
   cart.clear();
   cartSources.clear();
   bill.reset();
-  byId('customer-details').open = false;
   byId('confirm-payment').hidden = true;
   selectView('checkout');
   if (state) renderCheckout();
@@ -562,6 +561,7 @@ function noStallStock() {
 
 function updateTabs() {
   for (const tab of document.querySelectorAll('[data-admin]')) tab.hidden = role !== 'admin' || (tab.hasAttribute('data-zoho') && !zohoMode) || (tab.hasAttribute('data-transfers') && !zohoTransfers);
+  for (const tab of document.querySelectorAll('nav [data-zoho]:not([data-admin])')) tab.hidden = !role || !zohoMode;
   for (const node of document.querySelectorAll('[data-admin-only]')) node.hidden = role !== 'admin';
   byId('zoho-attention').textContent = zohoAttention || '';
   const current = document.querySelector('nav button[aria-pressed=true]');
@@ -614,7 +614,7 @@ function renderZohoStock() {
 
 const zohoStates = {
   pending: 'Waiting to send to Zoho', retrying: 'Waiting to send to Zoho (retrying)', invoiced: 'Sending to Zoho',
-  listed: 'Invoiced when the stall is closed', skipped: 'Returned before the stall closed', paid: 'In Zoho', review: 'Zoho: check total', error: 'Zoho: needs attention',
+  listed: 'Invoiced when the stall is closed', day: 'Invoiced at the end of the day', skipped: 'Returned before it was invoiced', paid: 'In Zoho', review: 'Zoho: check total', error: 'Zoho: needs attention',
 };
 function zohoLabel(sale) {
   if (!sale.zoho) return zohoMode ? 'Waiting to send to Zoho' : '';
@@ -936,10 +936,10 @@ async function openView(view) {
   if (view === 'move-stock') await loadTransfers();
   if (view === 'stall-lists') await stalls.load();
   if (view === 'settings' || view === 'zoho-connect') await loadConnection();
-  if (view === 'settings' || view === 'discount-settings') await loadDiscount();
+  if (['settings', 'discount-settings', 'invoice-settings'].includes(view)) await loadDiscount();
 }
 for (const link of document.querySelectorAll('[data-open]')) {
-  link.addEventListener('click', () => run(async () => { if (role === 'admin') await openView(link.dataset.open); }));
+  link.addEventListener('click', () => run(async () => { if (role === 'admin' || link.dataset.open === 'stall-lists') await openView(link.dataset.open); }));
 }
 
 byId('login-form').addEventListener('submit', event => {
@@ -1018,7 +1018,9 @@ byId('scan-barcode').addEventListener('click', createScanner(byId('scanner-dialo
 
 let labelProducts = [];
 let labelShown = '';
+let labelUse; // what to do with a recognised product; undefined: add it to the bill
 function showLabelMatches(products) {
+  if (labelUse) return labelUse(products);
   const key = products.map(item => item.sku).join();
   if (key === labelShown) return;
   labelShown = key;
@@ -1047,6 +1049,15 @@ const scanLabel = createScanner(byId('label-dialog'), () => {}, {
     return labelDecoder(labelProducts, showLabelMatches, () => labelStatus('No product recognised yet. Move closer, avoid glare and show more of the name. You can also close this and search by name.'))();
   },
 });
+byId('label-dialog').addEventListener('close', () => { labelUse = undefined; });
+/** Reads labels for another page than the bill. "show" gets the products a label may be. */
+async function scanLabelsFor(products, show) {
+  byId('label-matches').replaceChildren();
+  labelShown = '';
+  labelProducts = products;
+  labelUse = show;
+  await scanLabel();
+}
 byId('scan-label').addEventListener('click', () => run(async () => {
   byId('label-matches').replaceChildren();
   labelShown = '';
@@ -1097,7 +1108,7 @@ bill.addEventListener('submit', event => {
       const { discount } = billFigures();
       if (discount === undefined) throw new Error('Check the discount.');
       const confirmed = bill.elements.confirmed.checked;
-      const customer = customerDetails({ name: bill.elements.customerName.value, phone: bill.elements.customerPhone.value, email: bill.elements.customerEmail.value });
+      const customer = customerDetails({ name: bill.elements.customerName.value, phone: bill.elements.customerPhone.value });
       if (customer) key.customer = customer;
       let sale;
       // Online, the server checks the stock first, because another device may have sold the last one.
@@ -1120,8 +1131,7 @@ bill.addEventListener('submit', event => {
       byId('search').value = '';
       searchZoho();
       bill.reset();
-      byId('customer-details').open = false;
-      byId('confirm-payment').hidden = true;
+          byId('confirm-payment').hidden = true;
       renderCheckout();
       receipt(sale);
       void syncRegister();
@@ -1504,8 +1514,10 @@ async function loadDiscount() {
   // Held until the current value is known, so a late answer never replaces what was typed.
   const input = byId('discount-form').elements.maxDiscount;
   input.disabled = true;
-  const { maxDiscount } = await api('catalog');
+  const { maxDiscount, invoicePer } = await api('catalog');
   input.disabled = false;
+  byId('invoice-banner').textContent = invoicePer === 'bill' ? 'One invoice for each bill' : 'One invoice for the day at a stall';
+  byId('invoice-form').elements.invoicePer.value = invoicePer ?? 'day';
   byId('discount-banner').textContent = maxDiscount === 100 ? 'No limit set' : 'Up to ' + maxDiscount + '% of the bill or an item';
   input.value = maxDiscount;
 }
@@ -1515,6 +1527,15 @@ byId('discount-form').addEventListener('submit', event => {
   run(async () => {
     await api('settings', { maxDiscount });
     byId('notice').textContent = 'Saved. It applies on every device within a few seconds.';
+    await loadDiscount();
+  });
+});
+byId('invoice-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const invoicePer = event.currentTarget.elements.invoicePer.value;
+  run(async () => {
+    await api('settings', { invoicePer });
+    byId('notice').textContent = 'Saved. It applies to sales that are not invoiced yet.';
     await loadDiscount();
   });
 });
@@ -1784,7 +1805,7 @@ byId('transfer-form').addEventListener('submit', event => {
   });
 });
 
-const stalls = stallLists({ byId, element, button, run, money, clock, selectView, api: async (...call) => {
+const stalls = stallLists({ byId, element, button, run, money, clock, selectView, scanLabels: scanLabelsFor, isAdmin: () => role === 'admin', api: async (...call) => {
   try {
     return await api(...call);
   } catch (error) {

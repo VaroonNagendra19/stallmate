@@ -146,10 +146,11 @@ export function listProducts(list, pending = []) {
 export function useStock(state, choice) {
   const lists = state.lists ?? [];
   if (choice !== undefined) state.list = choice;
-  if (state.list !== 'main' && !lists.some(list => list.id === state.list)) state.list = undefined;
+  // "main" counts only as a choice next to open lists: when the first list is made, every device moves to it.
+  if (!lists.length || state.list !== 'main' && !lists.some(list => list.id === state.list)) state.list = undefined;
   // With one list there is nothing to choose; with more, the seller has to say which.
-  if (!state.list) state.list = !lists.length ? 'main' : lists.length === 1 ? lists[0].id : undefined;
-  state.products = state.list === 'main' ? state.mainProducts : lists.find(list => list.id === state.list)?.products ?? [];
+  if (!state.list && lists.length === 1) state.list = lists[0].id;
+  state.products = !lists.length || state.list === 'main' ? state.mainProducts : lists.find(list => list.id === state.list)?.products ?? [];
 }
 
 /** Adds up report rows by the given key, largest first. Each group keeps its rows. */

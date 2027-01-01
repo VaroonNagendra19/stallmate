@@ -22,6 +22,7 @@ PEPPERMINT, LAVENDER, WAREHOUSE_ONLY = "11", "12", "13"
 class ZohoServerTest(unittest.TestCase):
     """The real POS server connected to the fake Zoho, with an admin and a cashier signed in."""
     app = "inventory"
+    invoice_per = "bill"
 
     def setUp(self):
         self.fake = FakeZoho()
@@ -38,6 +39,7 @@ class ZohoServerTest(unittest.TestCase):
         }))
         config = zoho.load_config(config_path)
         self.ledger = Ledger(Path(files.name) / "ledger.sqlite3")
+        self.ledger.set_invoice_per(self.invoice_per)
         self.ledger.save_passwords({"admin": "admin-pass"})
         self.ledger.add_cashier("Asha", "asha-pass")
         self.sync = zoho.ZohoSync(config, self.ledger, zoho.ZohoClient(config, min_interval=0))

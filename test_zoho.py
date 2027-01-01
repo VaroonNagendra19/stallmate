@@ -43,6 +43,7 @@ class FakeZoho(ThreadingHTTPServer):
                           {"location_id": MAIN, "location_name": "Main", "status": "active"},
                           {"location_id": "902", "location_name": "Old godown", "status": "inactive"}]
         self.transfer_orders, self.orders = {}, {}
+        self.reject_invoices = False
         self.lose_order_reply = False  # the Sales Order is created, but the reply is lost
         self.limited = False           # the daily API limit is used up: True, or one app ("books")
         self.down = False              # every API call fails with 503
@@ -161,6 +162,8 @@ class FakeHandler(BaseHTTPRequestHandler):
             assert step in ("void", "open" if self.path.startswith("/books/") else "confirmed")
             order["status"] = step
             return self.reply({"code": 0})
+        if url.path == "/inventory/v1/invoices" and server.reject_invoices:
+            return self.reply({"code": 15, "message": "Please check the batch number."}, 400)
         if url.path == "/inventory/v1/invoices":
             invoice_id = str(5000 + len(server.invoices))
             total = 0.0
@@ -281,6 +284,7 @@ class ZohoSyncTest(unittest.TestCase):
         }))
         self.config = zoho.load_config(path)
         self.ledger = Ledger(Path(files.name) / "ledger.sqlite3")
+        self.ledger.set_invoice_per("bill")
         self.sync = zoho.ZohoSync(self.config, self.ledger, zoho.ZohoClient(self.config, min_interval=0))
 
     def sell(self, lines, discount=0, payment="UPI"):

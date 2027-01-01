@@ -1,5 +1,5 @@
-/** The admin's Stall lists pages: take stock to a stall, follow what is left, and close it. */
-export function stallLists({ byId, element, button, run, money, clock, selectView, api, changed }) {
+/** The Stall lists pages: take stock to a stall and follow what is left. Changing and closing a list is for the admin. */
+export function stallLists({ byId, element, button, run, money, clock, selectView, scanLabels, isAdmin, api, changed }) {
   const call = body => api('stalls', body);
   const form = byId('stall-form').querySelector('form');
   const detail = byId('stall-detail').querySelector('form');
@@ -50,6 +50,9 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     };
     byId('open-stalls').replaceChildren(...cards(['making', 'open', 'closing'], 'No stall is open.'));
     byId('closed-stalls').replaceChildren(...cards(['closed'], 'No closed stalls yet.'));
+    const held = isAdmin() ? report.held : undefined;
+    byId('no-list-sales').hidden = !held?.bills;
+    if (held) byId('no-list-sales').querySelector('small').textContent = plural(held.bills, 'bill') + ', ' + money(held.amount) + '. Invoiced together after midnight.';
     if (!byId('stall-detail').hidden) renderDetail();
   }
 
@@ -67,7 +70,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     fill.style.width = (taken ? Math.min(sold / taken, 1) * 100 : 0) + '%';
     bar.append(fill);
     node.append(label, left, bar);
-    if (list.message || list.attention.length) node.append(element('small', 'Needs attention', 'warning'));
+    if (list.message || list.attention?.length) node.append(element('small', 'Needs attention', 'warning'));
     return node;
   }
 
@@ -182,6 +185,48 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
   });
   byId('new-stall').addEventListener('click', () => run(async () => openForm()));
 
+  // A recognised label stays on the screen until its units are entered, while the camera is ready for the next one.
+  byId('scan-stall-label').addEventListener('click', () => run(async () => {
+    if (!report.items.length) throw new Error('No products yet. Refresh the stock from Zoho first.');
+    const box = byId('label-matches');
+    await scanLabels(report.items, products => {
+      if (box.querySelector('.pick')) return;
+      box.replaceChildren(element('p', products.length > 1 ? 'Which product is it? Enter the units you take.' : 'Enter the units you take:'), ...products.map(item => {
+        const row = element('form', undefined, 'pick');
+        const most = free(item) + held(item.zoho);
+        const input = amountBox('Scanned units of ' + item.name, take.get(item.zoho) || '');
+        const note = element('small', most ? most + ' free there' : 'No free stock there');
+        const label = element('div');
+        label.append(element('strong', item.name), note);
+        const add = element('button', 'Add');
+        add.type = 'submit';
+        add.className = 'primary';
+        input.disabled = add.disabled = !most;
+        row.addEventListener('submit', event => {
+          event.preventDefault();
+          const units = whole(input);
+          if (!units || units > most) {
+            note.textContent = units > most ? 'Only ' + most + ' free there' : 'Enter whole units';
+            note.className = 'warning';
+            return;
+          }
+          take.set(item.zoho, units);
+          fields.search.value = '';
+          renderForm();
+          box.replaceChildren(element('p', units + ' × ' + item.name + ' on the list. Show the next label, or close the scanner.'));
+        });
+        row.append(label, input, add);
+        return row;
+      }), button('Not this one, scan again', () => box.replaceChildren()));
+    });
+  }));
+  byId('no-list-sales').querySelector('button').addEventListener('click', () => run(async () => {
+    if (!confirm('Make one invoice now for the sales without a stall list? Later sales today get another one.')) return;
+    await call({ action: 'end-day' });
+    byId('notice').textContent = 'The invoice is being made in Zoho.';
+    byId('no-list-sales').hidden = true;
+  }));
+
   byId('adopt-stall').addEventListener('click', () => run(async () => {
     selectView('stall-orders');
     byId('stall-order-list').replaceChildren(element('p', 'Reading the orders from Zoho…'));
@@ -228,10 +273,10 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     const notes = [];
     if (list.state === 'making') notes.push(['This list could not be put in Zoho yet, so nobody can sell from it. ' + (list.message ?? ''), true]);
     if (list.state === 'closing') notes.push([report.paused ? 'Zoho sync is paused. The invoices are made when you resume it under Zoho sync.'
-      : list.message ? 'Zoho: ' + list.message : 'Selling has stopped. ' + plural(list.waiting, 'bill') + ' still to be invoiced; you can leave this page.', !!list.message]);
-    for (const text of new Set(list.attention)) notes.push(['Zoho did not accept a bill: ' + text, true]);
+      : list.message ? 'Zoho: ' + list.message : 'Selling has stopped. ' + 'The ' + plural(list.waiting, 'bill') + ' are being invoiced; you can leave this page.', !!list.message]);
+    for (const text of new Set(list.attention ?? [])) notes.push(['Zoho did not accept a bill: ' + text, true]);
     byId('stall-message').replaceChildren(...notes.map(([text, bad]) => element('p', text, bad ? 'note bad' : 'note')));
-    const cards = [['Taken', sum(list.lines, 'taken')], ['Sold', sum(list.lines, 'sold')], [ended ? 'Not sold' : 'Left', sum(list.lines, 'left')], [plural(list.bills, 'bill'), money(list.amount)]];
+    const cards = [['Taken', sum(list.lines, 'taken')], ['Sold', sum(list.lines, 'sold')], [ended ? 'Not sold' : 'Left', sum(list.lines, 'left')], ...(isAdmin() ? [[plural(list.bills, 'bill'), money(list.amount)]] : [['Bills', list.bills]])];
     byId('stall-summary').replaceChildren(...cards.map(([label, value]) => {
       const node = element('div');
       node.append(element('small', label), element('h3', String(value)));
@@ -265,7 +310,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       }
       return row;
     }));
-    const risky = list.devices.filter(device => device.waiting || device.selling && device.minutes >= 5);
+    const risky = (list.devices ?? []).filter(device => device.waiting || device.selling && device.minutes >= 5);
     byId('stall-devices').replaceChildren(...risky.map(device => element('p', device.name + "'s device: " + (device.waiting ? plural(device.waiting, 'sale') + ' not uploaded yet' : 'may hold unsent sales')
       + (device.minutes >= 5 ? '. Last connected ' + (device.minutes >= 120 ? Math.floor(device.minutes / 60) + ' hours ago' : plural(device.minutes, 'minute') + ' ago') : '') + '. Open StallMate there with internet before you close.', 'note')));
     const buttons = [];
@@ -282,17 +327,17 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     };
     if (list.state === 'making') {
       act('Try again', () => again('make', 'Sales Order made in Zoho.'), 'primary');
-      act('Remove this list', async () => { if (confirm('Remove this list? Nothing was sold from it.')) await again('remove', 'List removed.'); });
+      if (isAdmin()) act('Remove this list', async () => { if (confirm('Remove this list? Nothing was sold from it.')) await again('remove', 'List removed.'); });
     }
-    if (list.state === 'open' && !closing) {
+    if (list.state === 'open' && !closing && isAdmin()) {
       act('Close stall', async () => { report = await api('stalls'); closing = true; renderDetail(); }, 'primary');
       act('Add or change stock', () => openForm(list));
     }
     if (closing) {
-      act('Close and make the invoices', () => finish(list, risky), 'primary');
+      act('Close and make the invoice', () => finish(list, risky), 'primary');
       act('Not yet', () => { closing = false; counted.clear(); renderDetail(); });
     }
-    if (list.state === 'closing' && (list.message || list.attention.length)) act('Try again', () => again('retry', 'Trying again.'), 'primary');
+    if (isAdmin() && list.state === 'closing' && (list.message || list.attention?.length)) act('Try again', () => again('retry', 'Trying again.'), 'primary');
     byId('stall-buttons').replaceChildren(...buttons);
   }
   async function finish(list, risky) {
@@ -307,7 +352,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     }
     const sold = sum(list.lines, 'sold');
     const message = (risky.length ? 'A device may still hold sales that are not uploaded. Those will be invoiced separately when they arrive.\n\n' : '')
-      + (sold ? 'Invoice the ' + plural(sold, 'sold item') + ' (' + money(list.amount) + ') and free the other ' + sum(list.lines, 'left') + ' in Zoho?' : 'Nothing was sold. Cancel the Sales Order and free all the stock in Zoho?')
+      + (sold ? 'Make the invoice for the ' + plural(sold, 'sold item') + ' (' + money(list.amount) + ') and free the other ' + sum(list.lines, 'left') + ' in Zoho?' : 'Nothing was sold. Cancel the Sales Order and free all the stock in Zoho?')
       + ' Nobody can sell from this list afterwards.';
     if (!confirm(message)) return;
     await call({ action: 'close', id: list.id, counted: Object.fromEntries(list.lines.map(line => [line.zoho, counted.get(line.zoho) ?? line.left])) });

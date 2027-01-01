@@ -2,20 +2,21 @@
 
 making  -> the Sales Order is not in Zoho yet (Zoho was busy); nothing can be sold from it
 open    -> confirmed in Zoho, which reserves the stock; sales only lower the list in the POS
-closing -> selling has stopped; the order is cut down to what was sold, then the sales are invoiced against it
+closing -> selling has stopped; the order is cut down to what was sold, then the sales are invoiced against it:
+           one invoice for each day, or one for each bill if the admin chose that
 closed  -> every sale is invoiced; stock that was not sold is free again
 """
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 import zoho
 
-SMALL_BILL = 200_00  # paise: smaller bills of a day share one invoice (CGST section 31(3)(b), rule 46)
+SMALL_BILL = 200_00  # paise: with an invoice for each bill, smaller ones still share one (CGST section 31(3)(b), rule 46)
 DONE = ("paid", "review", "skipped")
 COLUMNS = ("id", "name", "location", "lines", "state", "order_id", "order_number", "own", "created", "created_by", "closing", "closed",
-           "closed_by", "counted", "netted", "released", "combined", "message", "attempts", "next_try")
-JSON_COLUMNS = ("lines", "counted", "netted", "combined")
+           "closed_by", "counted", "netted", "released", "message", "attempts", "next_try")
+JSON_COLUMNS = ("lines", "counted", "netted")
 
 
 def problem(message, retry=False):
@@ -26,12 +27,18 @@ class StallLists:
     def __init__(self, sync):
         self.sync, self.ledger = sync, sync.ledger
         with self.ledger.connect() as db:
-            db.execute("""
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS group_invoices (
+                    reference TEXT PRIMARY KEY, day TEXT NOT NULL, list_id TEXT, netted TEXT NOT NULL DEFAULT '[]', invoice_id TEXT,
+                    payments TEXT NOT NULL DEFAULT '{}', done INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, next_try REAL NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS group_sales (sale_id TEXT PRIMARY KEY, reference TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS group_sales_reference ON group_sales(reference);
                 CREATE TABLE IF NOT EXISTS stall_lists (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, location TEXT NOT NULL, lines TEXT NOT NULL, state TEXT NOT NULL,
                     order_id TEXT, order_number TEXT, own INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL, created_by TEXT NOT NULL,
                     closing TEXT, closed TEXT, closed_by TEXT, counted TEXT NOT NULL DEFAULT '{}', netted TEXT NOT NULL DEFAULT '[]',
-                    released INTEGER NOT NULL DEFAULT 0, combined TEXT NOT NULL DEFAULT '{}', message TEXT,
+                    released INTEGER NOT NULL DEFAULT 0, message TEXT,
                     attempts INTEGER NOT NULL DEFAULT 0, next_try REAL NOT NULL DEFAULT 0
                 )""")
 
@@ -110,10 +117,14 @@ class StallLists:
         return result
 
     def settled_refunds(self):
-        """Refunds given before the stall closed: that stock is simply not invoiced, so nothing needs entering in Zoho."""
+        """Refunds given before the invoice was made: that stock is simply not invoiced, so nothing needs entering in Zoho."""
         refunds = {refund for entry in self.all("closing", "closed") for refund in entry["netted"]}
         for entry in self.all("open"):
             refunds |= {refund["id"] for sale in self.sales(entry["id"]) for refund in sale["returns"]}
+        refunds |= {refund for group in self.groups("g.list_id IS NULL AND g.netted != '[]'") for refund in group["netted"]}
+        held = self.held()
+        with self.ledger.connect() as db:
+            refunds |= {refund["id"] for sale in held for refund in self.ledger.refunds(db, sale["id"])}
         return refunds
 
     def report(self, entry):
@@ -369,22 +380,23 @@ class StallLists:
     def finish(self, entry):
         bills = [self.billed(sale, entry["netted"]) for sale in self.sales(entry["id"])]
         links = self.release(entry, bills)
-        small = {}
+        per_day = self.ledger.invoice_per() == "day"
+        grouped = self.grouped()
+        together = {}
         for bill in bills:
             state = self.sync.record(bill["id"])["state"]
-            if state in DONE:
+            if state in DONE or bill["id"] in grouped:
                 continue
             if not bill["items"]:
                 self.sync.record(bill["id"], state="skipped", message="Returned before the stall closed.", posted=zoho.now())
-            elif bill["total"] >= SMALL_BILL or bill.get("customer"):
-                if state != "error" and not self.waits(bill["id"]) and not self.sync.try_sale(bill, links):
-                    return
-            else:
-                small.setdefault(self.ledger.day(bill["time"]), []).append(bill)
-        for day, group in small.items():
-            # Bills already on the day's shared invoice must be counted again, or a second try would make a different one.
-            whole = [bill for bill in bills if bill["items"] and bill["total"] < SMALL_BILL and not bill.get("customer") and self.ledger.day(bill["time"]) == day]
-            self.share_invoice(entry, day, whole, links)
+            elif per_day or bill["total"] < SMALL_BILL and not bill.get("customer"):
+                together.setdefault(self.ledger.day(bill["time"]), []).append(bill["id"])
+            elif state != "error" and not self.waits(bill["id"]) and not self.sync.try_sale(bill, links):
+                return
+        for day, sales in together.items():
+            self.new_group(self.reference(entry), day, sales, entry["netted"], entry["id"])
+        for group in self.groups("g.done=0 AND g.list_id=?", entry["id"]):
+            self.send_group(group, links, entry["name"])
         states = self.sync.statuses([bill["id"] for bill in bills])
         if all(states.get(bill["id"], {}).get("state") in DONE for bill in bills):
             self.save(entry["id"], state="closed", closed=zoho.now(), message=None)
@@ -414,32 +426,139 @@ class StallLists:
             self.save(entry["id"], released=1)
         return {str(line["item_id"]): str(line["line_item_id"]) for line in order["line_items"]} if sold else {}
 
-    def share_invoice(self, entry, day, bills, links):
-        """One invoice for the day's bills under ₹200, with a payment for each way they were paid."""
-        reference = f"{self.reference(entry)}-{day.replace('-', '')}"
-        lines = {}
-        for bill in bills:
-            for line in bill["items"]:
-                row = lines.setdefault((line["zoho"], line["price"]), {**line, "quantity": 0, "net": 0})
-                row["quantity"] += line["quantity"]
-                row["net"] += line["net"]
-        done = entry["combined"].setdefault(day, {"payments": {}})
-        paid = {}
+    # ---- one invoice for several bills ---------------------------------------------------------
+
+    def grouped(self):
+        with self.ledger.connect() as db:
+            return {row[0] for row in db.execute("SELECT sale_id FROM group_sales")}
+
+    def groups(self, where="1", *values):
+        """The shared invoices. Which bills are on one is fixed when it is made, so a second try sends the same invoice."""
+        columns = ("reference", "day", "list_id", "netted", "invoice_id", "payments", "attempts")
+        with self.ledger.connect() as db:
+            rows = db.execute(f"SELECT {', '.join('g.' + column for column in columns)} FROM group_invoices g WHERE {where} ORDER BY g.day", values).fetchall()
+            found = [dict(zip(columns, row)) for row in rows]
+            for group in found:
+                group["netted"], group["payments"] = json.loads(group["netted"]), json.loads(group["payments"])
+                group["sales"] = []
+                for payload, in db.execute("SELECT s.payload FROM group_sales g JOIN sales s ON s.id = g.sale_id WHERE g.reference=? ORDER BY g.rowid", (group["reference"],)):
+                    sale = json.loads(payload)
+                    sale["returns"] = self.ledger.refunds(db, sale["id"])
+                    group["sales"].append(sale)
+        return found
+
+    def new_group(self, name, day, sale_ids, netted, list_id=None):
+        base = f"{name}-{day.replace('-', '')}"
+        with self.ledger.connect() as db:
+            # Bills that arrive after the day's invoice was made get one of their own.
+            used = {row[0] for row in db.execute("SELECT reference FROM group_invoices")}
+            reference = next(name for name in (base, *(f"{base}-{n}" for n in range(2, 10_000))) if name not in used)
+            db.execute("INSERT INTO group_invoices (reference, day, list_id, netted) VALUES (?, ?, ?, ?)", (reference, day, list_id, json.dumps(netted)))
+            db.executemany("INSERT INTO group_sales VALUES (?, ?)", [(sale_id, reference) for sale_id in sale_ids])
+
+    def save_group(self, reference, **fields):
+        with self.ledger.connect() as db:
+            db.execute(f"UPDATE group_invoices SET {', '.join(key + '=?' for key in fields)} WHERE reference=?", (*fields.values(), reference))
+
+    def send_group(self, group, links, place):
+        """Creates, sends and pays one invoice for all bills of the group, with a payment for each way they were paid."""
+        reference, day = group["reference"], group["day"]
+        bills = [self.billed(sale, group["netted"]) for sale in group["sales"]]
+        lines, paid = {}, {}
         for bill in bills:
             paid[bill["payment"]] = paid.get(bill["payment"], 0) + bill["total"]
-        invoice = self.sync.make_invoice(reference, day, list(lines.values()), links, f"Stall sales under ₹200 on {day}: {entry['name']}. {len(bills)} bills.",
-                                         done.get("invoice"))
-        done["invoice"] = str(invoice["invoice_id"])
-        self.save(entry["id"], combined=entry["combined"])
+            for line in bill["items"]:
+                row = lines.setdefault((line.get("zoho") or line["sku"], line["price"], line.get("location")), {**line, "quantity": 0, "net": 0})
+                row["quantity"] += line["quantity"]
+                row["net"] += line["net"]
+        notes = f"Stall sales on {day}: {place}. {len(bills)} bill{'s' if len(bills) > 1 else ''}. " + ", ".join(
+            f"{method} ₹{amount / 100:.2f}" for method, amount in paid.items()) + "."
+        invoice = self.sync.make_invoice(reference, day, list(lines.values()), links, notes, group["invoice_id"])
+        invoice_id = str(invoice["invoice_id"])
+        self.save_group(reference, invoice_id=invoice_id)
+        balance = zoho.paise(invoice.get("balance"))
         for method, amount in paid.items():
-            if amount and method not in done["payments"] and zoho.paise(invoice.get("balance")) > 0:
-                balance = zoho.paise(invoice["balance"])
-                done["payments"][method] = self.sync.pay_invoice(done["invoice"], method, min(amount, balance), day, f"{reference}-{method}")
-                invoice["balance"] = zoho.rupees(balance - min(amount, balance))
-                self.save(entry["id"], combined=entry["combined"])
-        total = zoho.paise(invoice.get("total"))
-        same = total == sum(paid.values())
-        for bill in bills:
-            self.sync.record(bill["id"], state="paid" if same else "review", invoice_id=done["invoice"], invoice_number=invoice.get("invoice_number"),
-                             invoice_total=total, posted=zoho.now(), message=None if same else (
-                                 f"The shared invoice is ₹{total / 100:.2f}, but ₹{sum(paid.values()) / 100:.2f} was collected. Check it in Zoho, then mark it as checked."))
+            amount = min(amount, balance)
+            if amount > 0 and method not in group["payments"]:
+                group["payments"][method] = self.sync.pay_invoice(invoice_id, method, amount, day, f"{reference}-{method}")
+                self.save_group(reference, payments=json.dumps(group["payments"]))
+                balance -= amount
+        total, collected = zoho.paise(invoice.get("total")), sum(paid.values())
+        for index, bill in enumerate(bills):
+            wrong = total != collected and not index  # shown once, on the first bill
+            self.sync.record(bill["id"], state="review" if wrong else "paid", invoice_id=invoice_id, invoice_number=invoice.get("invoice_number"),
+                             invoice_total=total, posted=zoho.now(), attempts=0, message=(
+                                 f"The invoice for {len(bills)} bills is ₹{total / 100:.2f} in Zoho, but ₹{collected / 100:.2f} was collected. "
+                                 "Check the invoice in Zoho, then mark it as checked.") if wrong else None)
+        self.save_group(reference, done=1)
+
+    # ---- sales made without a stall list ------------------------------------------------------
+
+    def held(self):
+        """Sales without a list that wait for the end of their day."""
+        if self.ledger.invoice_per() != "day":
+            return []
+        return self.sync.queue(unsent=True)
+
+    def end_day(self):
+        """Invoices today's sales now instead of after midnight."""
+        with self.ledger.connect() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('day_ended', ?)", (datetime.now(timezone.utc).isoformat(timespec="milliseconds"),))
+        self.sync.wake.set()
+
+    def work_days(self):
+        with self.ledger.connect() as db:
+            ended = (db.execute("SELECT value FROM meta WHERE key='day_ended'").fetchone() or ("",))[0]
+        today = datetime.now(zoho.INDIA).date().isoformat()
+        together, netted = {}, {}
+        for sale in self.held():
+            day = self.ledger.day(sale["time"])
+            if day >= today and not (ended and datetime.fromisoformat(sale["time"]) <= datetime.fromisoformat(ended)):
+                continue
+            with self.ledger.connect() as db:
+                sale["returns"] = self.ledger.refunds(db, sale["id"])
+            returned = [refund["id"] for refund in sale["returns"]]
+            if self.billed(sale, returned)["items"]:
+                together.setdefault(day, []).append(sale["id"])
+                netted.setdefault(day, []).extend(returned)
+            else:
+                self.sync.record(sale["id"], state="skipped", message="Returned before it was invoiced.", posted=zoho.now())
+                # Its refunds are settled too: keep them with the day so they are not listed for entering by hand.
+                with self.ledger.connect() as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS zoho_refunds_entered (refund_id TEXT PRIMARY KEY)")
+                    db.executemany("INSERT OR IGNORE INTO zoho_refunds_entered VALUES (?)", [(refund,) for refund in returned])
+        for day, sales in together.items():
+            self.new_group("TSLC-DAY", day, sales, netted[day])
+        for group in self.groups("g.done=0 AND g.list_id IS NULL AND g.next_try<=?", time.time()):
+            if self.sync.stop.is_set():
+                return
+            first = group["sales"][0]["id"]
+            attempts = group["attempts"] + 1
+            try:
+                self.send_group(group, {}, "without a stall list")
+            except zoho.ZohoPausedError:
+                return
+            except zoho.ZohoLimitError as error:
+                self.save_group(group["reference"], next_try=error.until)
+                self.sync.record(first, state="retrying", message=str(error), next_try=error.until)
+            except (zoho.ZohoError, KeyError, ValueError, TypeError) as error:
+                known = isinstance(error, zoho.ZohoError)
+                again = known and error.retry
+                when = time.time() + min(60 * 2 ** min(attempts, 10), zoho.RETRY_LIMIT) if again else float("inf")
+                self.save_group(group["reference"], next_try=when, attempts=attempts)
+                self.sync.record(first, state="retrying" if again else "error", attempts=attempts, next_try=when, message=(
+                    f"Invoice for {len(group['sales'])} bills of {group['day']}: {error if known else f'Unexpected Zoho reply ({error}).'}"))
+                if known and error.unreachable:
+                    self.sync.outage = True
+                    return
+
+    def group_of(self, sale_id):
+        with self.ledger.connect() as db:
+            row = db.execute("SELECT g.reference, g.done FROM group_sales s JOIN group_invoices g ON g.reference = s.reference WHERE s.sale_id=?", (sale_id,)).fetchone()
+        return row or (None, None)
+
+    def drop_groups(self):
+        """After a change of organisation, what was not invoiced has to be entered by hand."""
+        with self.ledger.connect() as db:
+            db.execute("DELETE FROM group_sales WHERE reference IN (SELECT reference FROM group_invoices WHERE done=0)")
+            db.execute("UPDATE group_invoices SET done=1")

@@ -1,8 +1,10 @@
 """Stall lists: stock taken to a stall as a Zoho Sales Order, sold in the POS and invoiced when the stall closes."""
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+
+import zoho
 
 from test_transfers import LAVENDER, PEPPERMINT, ZohoServerTest
 from test_zoho import MAIN, STALL
@@ -163,7 +165,7 @@ class StallListTest(ZohoServerTest):
         self.assertEqual(self.stall_stock(location=CHENNAI), 99)
         self.sync.post_pending()
         self.assertEqual((len(self.fake.invoices), self.stock(PEPPERMINT, CHENNAI), self.stock(PEPPERMINT, STALL)), (1, 99, 12))
-        day = datetime.now(timezone.utc).astimezone(__import__("zoho").INDIA).date().isoformat()
+        day = datetime.now(timezone.utc).astimezone(zoho.INDIA).date().isoformat()
         self.assertIn("after its stall list was closed", self.request("GET", f"/api/sales?day={day}", self.admin)[1][0]["flags"][0])
 
     def test_an_offline_sale_beyond_the_list_is_still_kept_and_invoiced(self):
@@ -221,9 +223,14 @@ class StallListTest(ZohoServerTest):
         self.request("GET", f"/api/catalog?device={device}&waiting=3&list={stall}", self.cashier)
         self.assertEqual(self.report(stall)["devices"], [{"name": "Asha", "waiting": 3, "minutes": 0, "selling": True}])
 
-    def test_cashiers_cannot_manage_lists(self):
-        self.assertEqual(self.request("GET", "/api/stalls", self.cashier)[0], 403)
-        self.assertEqual(self.act("create", cookie=self.cashier, id=str(uuid4()))[0], 403)
+    def test_cashiers_can_make_lists_but_not_change_or_close_them(self):
+        stall = str(uuid4())
+        self.assertEqual(self.act("create", cookie=self.cashier, id=stall, name="Mall", location=STALL, lines={PEPPERMINT: 5}), (200, {}))
+        self.assertEqual(self.act("orders", cookie=self.cashier)[0], 200)
+        seen = self.request("GET", "/api/stalls", self.cashier)[1]
+        self.assertEqual((seen["lists"][0]["lines"][0]["left"], "amount" in seen["lists"][0], "held" in seen), (5, False, False))
+        for action in ("change", "close", "retry", "remove", "end-day"):
+            self.assertEqual(self.act(action, cookie=self.cashier, id=stall, lines={}, counted={})[0], 403, action)
 
     def test_a_paused_sync_closes_later(self):
         stall = self.make({PEPPERMINT: 5})
@@ -235,6 +242,134 @@ class StallListTest(ZohoServerTest):
         self.sync.set_paused(False)
         self.sync.post_pending()
         self.assertEqual(self.report(stall)["state"], "closed")
+
+
+class DayInvoiceTest(StallListTest):
+    """The same rules with one invoice for the day, which is how the POS starts out."""
+    invoice_per = "day"
+
+    test_bills_under_200_share_one_invoice = test_an_offline_sale_that_arrives_after_closing_is_invoiced_by_itself = None
+    test_only_what_was_sold_is_invoiced_and_the_rest_is_free_again = test_returns_before_closing_are_not_invoiced = None
+    test_closing_survives_a_zoho_outage_without_doing_anything_twice = None
+
+    def plain(self, lines, payment="Cash", **more):
+        time.sleep(0.002)
+        sale_id = str(uuid4())
+        made = more.pop("time", None) or datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        status, _, _ = self.request("POST", "/api/sales", self.cashier, {
+            "id": sale_id, "device": str(uuid4()), "time": made, "payment": payment, "discount": 0, **more,
+            "items": [{"zoho": item, "sku": sku, "name": name, "price": price, "quantity": quantity} for (item, sku, name, price), quantity in lines]})
+        self.assertEqual(status, 200)
+        return sale_id
+
+    def test_a_new_install_makes_one_invoice_for_the_day(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from server import Ledger
+        with TemporaryDirectory() as folder:
+            self.assertEqual(Ledger(Path(folder) / "new.sqlite3").invoice_per(), "day")
+
+    def test_closing_makes_one_invoice_for_all_customers(self):
+        stall = self.make({PEPPERMINT: 10, LAVENDER: 4})
+        self.sell(stall, [(PEP, 2)], payment="UPI", customer={"name": "Priya", "phone": "9876543210"})
+        self.sell(stall, [(PEP, 1), (LAV, 1)], payment="Cash", discount=5000)
+        self.sell(stall, [(PEP, 1)], payment="UPI")
+        self.sync.post_pending()
+        self.assertEqual((self.fake.invoices, self.left(stall)), ({}, {PEPPERMINT: 6, LAVENDER: 3}))
+        self.close(stall)
+        invoice, = self.fake.invoices.values()
+        self.assertEqual((invoice["total"], invoice["status"], len(invoice["line_items"])), (1750.0, "paid", 2))
+        self.assertEqual(sorted((p["payment_mode"], p["amount"]) for p in self.fake.payments), [("Bank Transfer", 1050.0), ("Cash", 700.0)])
+        self.assertNotIn("Priya", invoice["notes"])  # one customer's details never show on everybody's invoice
+        done = self.report(stall)
+        self.assertEqual((done["state"], done["bills"], done["invoices"], done["waiting"]), ("closed", 3, 1, 0))
+        self.assertEqual((self.stock(PEPPERMINT, STALL), self.stock(LAVENDER, STALL), self.stall_stock()), (8, 4, 8))
+        self.assertEqual([(l["quantity"], l["quantity_invoiced"]) for l in self.order()["line_items"]], [(4, 4), (1, 1)])
+        self.sync.post_pending()
+        self.assertEqual(len(self.fake.invoices), 1)
+
+    def test_an_outage_while_closing_still_makes_one_invoice(self):
+        stall = self.make({PEPPERMINT: 8})
+        for payment in ("Cash", "UPI", "Card"):
+            self.sell(stall, [(PEP, 1)], payment=payment)
+        self.fake.down = True
+        self.close(stall)
+        self.assertEqual(self.report(stall)["state"], "closing")
+        self.fake.down, self.fake.fail_next_payment = False, True
+        for _ in range(2):
+            self.act("retry", id=stall)
+            self.sync.post_pending()
+        self.assertEqual((self.report(stall)["state"], len(self.fake.invoices), len(self.fake.payments), self.stock(PEPPERMINT, STALL)), ("closed", 1, 3, 9))
+        self.assertEqual(sum(p["amount"] for p in self.fake.payments), 1050.0)
+
+    def test_returns_are_left_out_of_the_day_invoice(self):
+        stall = self.make({PEPPERMINT: 5, LAVENDER: 2})
+        kept = self.sell(stall, [(PEP, 5)])[2]
+        self.give_back(kept, {"PEP10": 2})
+        undone = self.sell(stall, [(LAV, 1)])[2]
+        self.give_back(undone, {"LAV10": 1})
+        self.close(stall)
+        self.assertEqual(([i["total"] for i in self.fake.invoices.values()], self.report(stall)["state"]), ([1050.0], "closed"))
+        self.assertEqual(self.request("GET", "/api/zoho", self.admin)[1]["refunds"], [])
+
+    def test_sales_without_a_list_wait_for_the_end_of_the_day(self):
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="milliseconds")
+        with self.ledger.connect() as db:
+            db.execute("UPDATE meta SET value='2020-01-01T00:00:00.000+00:00' WHERE key='zoho_since'")
+        self.plain([(PEP, 1)], time=yesterday)
+        self.plain([(PEP, 2)], time=yesterday, payment="UPI")
+        back = self.plain([(PEP, 2)])
+        self.plain([(LAV, 1)])
+        self.give_back(back, {"PEP10": 1})
+        self.assertEqual(self.stall_stock(), 8)  # the returned one can be sold again
+        self.assertEqual(self.request("GET", "/api/zoho", self.admin)[1]["refunds"], [])
+        self.sync.post_pending()
+        self.assertEqual([i["total"] for i in self.fake.invoices.values()], [1050.0])  # yesterday, both bills
+        report = self.request("GET", "/api/zoho", self.admin)[1]
+        self.assertEqual((report["waiting"], report["held"]), (0, 2))
+        self.assertEqual(self.request("GET", "/api/stalls", self.admin)[1]["held"], {"bills": 2, "amount": 110000})
+        today = datetime.now(timezone.utc).astimezone(zoho.INDIA).date().isoformat()
+        self.assertEqual({sale["zoho"]["state"] for sale in self.request("GET", f"/api/sales?day={today}", self.admin)[1]}, {"day"})
+        self.assertEqual(self.act("end-day")[0], 200)
+        self.sync.post_pending()
+        self.assertEqual(sorted(i["total"] for i in self.fake.invoices.values()), [750.0, 1050.0])
+        self.plain([(PEP, 1)])  # sold after that: the next invoice
+        self.sync.post_pending()
+        self.assertEqual(len(self.fake.invoices), 2)
+        self.act("end-day")
+        self.sync.post_pending()
+        self.assertEqual((len(self.fake.invoices), len({i["reference_number"] for i in self.fake.invoices.values()})), (3, 3))
+        self.sync.refresh_catalog(full=True)
+        self.assertEqual((self.stock(PEPPERMINT, STALL), self.stall_stock(), self.stall_stock(LAVENDER)), (7, 7, 4))
+
+    def test_a_refused_day_invoice_is_shown_once_and_can_be_retried(self):
+        self.plain([(PEP, 1)])
+        self.plain([(PEP, 1)], payment="UPI")
+        self.fake.reject_invoices = True
+        self.act("end-day")
+        self.sync.post_pending()
+        problem, = self.request("GET", "/api/zoho", self.admin)[1]["problems"]
+        self.assertIn("Invoice for 2 bills", problem["message"])
+        self.fake.reject_invoices = False
+        self.sync.retry(problem["saleId"])
+        self.sync.post_pending()
+        self.assertEqual((len(self.fake.invoices), self.request("GET", "/api/zoho", self.admin)[1]["problems"]), (1, []))
+
+    def test_a_late_sale_waits_for_the_day_invoice_of_its_own_place(self):
+        stall = self.make({PEPPERMINT: 5}, CHENNAI)
+        self.close(stall)
+        self.assertEqual(self.sell(stall, [(PEP, 1)], check=False)[0], 200)
+        self.assertEqual(self.stall_stock(location=CHENNAI), 99)
+        self.act("end-day")
+        self.sync.post_pending()
+        self.assertEqual((len(self.fake.invoices), self.stock(PEPPERMINT, CHENNAI), self.stock(PEPPERMINT, STALL)), (1, 99, 12))
+
+    def test_the_admin_chooses_how_sales_are_invoiced(self):
+        self.assertEqual(self.request("POST", "/api/settings", self.cashier, {"invoicePer": "bill"})[0], 403)
+        self.assertEqual(self.request("POST", "/api/settings", self.admin, {"invoicePer": "bill"})[0], 200)
+        self.plain([(PEP, 1)])
+        self.sync.post_pending()
+        self.assertEqual(len(self.fake.invoices), 1)
 
 
 class StallListInventoryTest(StallListTest):

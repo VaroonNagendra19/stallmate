@@ -173,8 +173,9 @@ button.chip{text-decoration:underline;text-decoration-color:var(--edge);text-und
 .payment :checked+span{background:var(--leaf);border-color:var(--leaf);color:#fff}
 .payment :focus-visible+span{outline:3px solid var(--sun);outline-offset:2px}
 #bill .primary{min-height:3.25rem;font-size:1.05rem;font-weight:600}
-#customer-details summary{display:flex;align-items:center;min-height:2.4rem;cursor:pointer;font-size:.92rem;font-weight:500;color:var(--leaf)}
-#customer-details summary::before{content:'+';width:1.3rem;font-size:1.25rem}
+#customer-details{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
+#customer-details label{font-size:.85rem;gap:.2rem;min-width:0}
+#customer-details input{min-height:2.5rem;width:100%;min-width:0}
 #customer-details[open] summary::before{content:'−'}
 #customer-details summary::-webkit-details-marker{display:none}
 #customer-details .fields{padding:.4rem 0;gap:.75rem}
@@ -259,6 +260,14 @@ tbody tr:last-child td{border-bottom:0}
 /* Stall lists */
 #sell-from{grid-template-columns:auto minmax(0,22rem);align-items:center;gap:.75rem;padding:.6rem .9rem;border-radius:var(--radius);background:var(--sprout);color:var(--leaf);font-size:.95rem}
 #sell-from select{font-weight:500}
+.find-row{display:flex;flex-wrap:wrap;align-items:end;gap:.75rem}
+.find-row label{flex:1 1 14rem;max-width:26rem}
+#invoice-form .check{align-items:flex-start}
+#invoice-form .check small{display:block;font-weight:400}
+#no-list-sales small{display:block}
+.pick{display:grid;grid-template-columns:minmax(0,1fr) 5.5rem auto;gap:.6rem;align-items:center;padding:.75rem 0;border-top:1px solid var(--ground)}
+.pick small{display:block}
+.pick input{width:100%;text-align:right}
 .stalls{display:grid;gap:.75rem}
 .stall{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.6rem 1rem;align-items:center;width:100%;padding:1rem 1.25rem;border-radius:var(--radius);text-align:left;white-space:normal;font-weight:400}
 .stall strong,.stall small{display:block}

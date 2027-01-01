@@ -27,6 +27,8 @@ WRITE = """change => new Promise(done => { const open = indexedDB.open('slowlife
 
 @unittest.skipUnless(sync_playwright, "needs playwright")
 class BrowserCase(unittest.TestCase):
+    invoice_per = "bill"
+
     @classmethod
     def setUpClass(cls):
         cls.play = sync_playwright().start()
@@ -49,6 +51,7 @@ class BrowserCase(unittest.TestCase):
         self.addCleanup(files.cleanup)
         folder = Path(files.name)
         self.ledger = Ledger(folder / "ledger.sqlite3")
+        self.ledger.set_invoice_per(self.invoice_per)
         self.ledger.save_passwords({"admin": ADMIN})
         self.ledger.add_cashier("Asha", CASHIER)
         connector = zoho.ZohoConnector(folder / "zoho.json")
@@ -452,7 +455,7 @@ class BrowserTest(BrowserCase):
                 for n in range(8):
                     self.add(page, f"Shampoo {n}")
                 self.assertEqual(page.evaluate("document.documentElement.classList.contains('phone-desktop')"), name == "phone desktop site")
-                for view in ("checkout", "inventory", "offline", "stall-lists", "sales", "items-report", "move-stock", "zoho-sync", "settings", "cashiers", "discount-settings", "zoho-connect"):
+                for view in ("checkout", "inventory", "offline", "stall-lists", "sales", "items-report", "move-stock", "zoho-sync", "settings", "cashiers", "discount-settings", "invoice-settings", "zoho-connect"):
                     page.evaluate("view => document.querySelector(`nav [data-view=${view}], [data-open=${view}]`).click()", view)
                     page.wait_for_timeout(250)
                     self.assertEqual(page.evaluate(wide), [], view)
