@@ -208,6 +208,12 @@ class ShopsServer(ThreadingHTTPServer):
                 self.open_shops[code] = RentedShop(self.folder / "shops" / code, row)
             return self.open_shops.get(code)
 
+    def forget(self, code):
+        with self.opening:
+            shop = self.open_shops.pop(code, None)
+        if shop:
+            shop.close()
+
     def daily(self):
         """Backups, and plans that ran out since."""
         Ledger.backup(self.directory, self.folder / "backups")
@@ -262,6 +268,9 @@ class ShopsHandler(Handler):
         if not rest:
             return self.redirect(f"/s/{code}/")
         self.base, self.row = f"/s/{code}/", self.server.directory.find(code)
+        if not self.row:  # removed while it was open
+            self.server.forget(code)
+            raise ClientError(404, "There is no shop at this address.")
         self.guard(rest)
         self.answer(url._replace(path=rest))
 
