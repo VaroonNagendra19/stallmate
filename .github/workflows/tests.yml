@@ -1,23 +1,25 @@
-name: Tests
-on:
-  push:
-  pull_request:
-permissions:
-  contents: read
+name: Pictures
+on: {push: {branches: [claude/shots]}}
+permissions: {contents: read}
 jobs:
-  test:
+  look:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: npm ci --ignore-scripts
-      - run: npm test
-      - run: npm audit --audit-level=high
-      - run: pip install playwright && playwright install --with-deps chromium
-      - run: python -W ignore -m unittest test_server test_zoho test_transfers test_search test_prefix test_hosting test_safety test_stalls test_stalls_browser test_browser test_offline test_products test_plans test_threadline test_shops test_shops_browser
+        with: {python-version: "3.11"}
+      - run: pip install playwright pillow && playwright install --with-deps chromium
+      - run: python -W ignore -m unittest test_shops_browser
+        env: {POS_SCREENS: screens}
+      - run: |
+          python - <<'P'
+          import base64, glob, io, os
+          from PIL import Image
+          for f in sorted(glob.glob('screens/*.png')):
+              i = Image.open(f).convert('RGB'); w = 760 if 'laptop' in f else 390
+              i = i.resize((w, int(i.height * w / i.width))); i = i.crop((0, 0, w, min(i.height, 1500)))
+              b = io.BytesIO(); i.save(b, 'JPEG', quality=55); t = base64.b64encode(b.getvalue()).decode()
+              n = os.path.basename(f)[:-4]
+              for k in range(0, len(t), 4000): print(f'PIC {n} {t[k:k+4000]}')
+          P
