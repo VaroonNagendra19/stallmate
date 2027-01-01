@@ -10,13 +10,19 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
   let editing; // the list being changed, or undefined for a new one
   let newId;
   let shown; // id of the list on the detail page
-  let closing = false;
+  let closing = false; // or true, or 'tomorrow' to go on with what is left
 
   const plural = (count, one, many = one + 's') => count + ' ' + (count === 1 ? one : many);
   const place = list => list.locationName || report.locations.find(loc => loc.id === list.location)?.name || 'Zoho';
   const sum = (lines, key) => lines.reduce((total, line) => total + line[key], 0);
   const find = id => report.lists.find(list => list.id === id);
-  const stateText = list => ({ making: 'Not in Zoho yet', closing: 'Closing: sending the invoices', closed: 'Closed ' + (list.closed ? clock(list.closed) : ''), open: '' })[list.state];
+  // The same event, one day on: "Mall" becomes "Mall, day 2", and that "Mall, day 3".
+  const nextName = name => {
+    const [, base, day] = name.match(/^(.*?)(?:, day (\d+))?$/);
+    const end = ', day ' + ((Number(day) || 1) + 1);
+    return base.slice(0, 60 - end.length) + end;
+  };
+  const stateText = list => ({ making: list.follows ? 'Ready to sell, Sales Order being made' : 'Not in Zoho yet', closing: 'Closing: sending the invoices', closed: 'Closed ' + (list.closed ? clock(list.closed) : ''), open: '' })[list.state];
   // A quantity typed in a box: nothing counts as 0, anything but whole units as not valid.
   const whole = input => input.value.trim() === '' ? 0 : /^\d{1,6}$/.test(input.value.trim()) ? Number(input.value) : NaN;
   function cells(row, ...values) {
@@ -268,10 +274,12 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     if (closing && list.state === 'open' && detail.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
     if (list.state !== 'open') closing = false;
     const ended = list.state === 'closed' || list.state === 'closing';
-    byId('stall-title').textContent = closing ? 'Close ' + list.name : list.name;
+    byId('stall-title').textContent = closing === 'tomorrow' ? 'Close today: ' + list.name : closing ? 'Close ' + list.name : list.name;
     byId('stall-about').textContent = [list.order && 'Sales Order ' + list.order, 'stock from ' + place(list), stateText(list) || 'open since ' + clock(list.created)].filter(Boolean).join(' · ');
     const notes = [];
-    if (list.state === 'making') notes.push(['This list could not be put in Zoho yet, so nobody can sell from it. ' + (list.message ?? ''), true]);
+    if (list.state === 'making' && list.follows) notes.push(['You can sell from this list. Its Sales Order is made when yesterday\'s list is settled in Zoho; then you can add products.'
+      + (report.paused ? ' Zoho sync is paused; resume it under Zoho sync.' : list.message ? ' Zoho: ' + list.message : ''), !!list.message]);
+    else if (list.state === 'making') notes.push(['This list could not be put in Zoho yet, so nobody can sell from it. ' + (list.message ?? ''), true]);
     if (list.state === 'closing') notes.push([report.paused ? 'Zoho sync is paused. The invoices are made when you resume it under Zoho sync.'
       : list.message ? 'Zoho: ' + list.message : 'Selling has stopped. ' + 'The ' + plural(list.waiting, 'bill') + ' are being invoiced; you can leave this page.', !!list.message]);
     for (const text of new Set(list.attention ?? [])) notes.push(['Zoho did not accept a bill: ' + text, true]);
@@ -283,6 +291,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       return node;
     }));
     byId('close-help').hidden = !closing;
+    byId('tomorrow-name').hidden = closing !== 'tomorrow';
     detail.classList.toggle('counting', closing || ended);
     const head = element('tr');
     const extra = closing ? 'Counted' : ended ? 'Counted' : '';
@@ -325,16 +334,23 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       await load();
       void changed();
     };
-    if (list.state === 'making') {
+    if (list.state === 'making' && (!list.follows || list.message)) {
       act('Try again', () => again('make', 'Sales Order made in Zoho.'), 'primary');
       if (isAdmin()) act('Remove this list', async () => { if (confirm('Remove this list? Nothing was sold from it.')) await again('remove', 'List removed.'); });
     }
     if (list.state === 'open' && !closing) {
-      act('Close stall', async () => { report = await api('stalls'); closing = true; renderDetail(); }, 'primary');
-      if (isAdmin()) act('Add or change stock', () => openForm(list));
+      const start = how => async () => {
+        report = await api('stalls');
+        closing = how;
+        detail.elements.tomorrow.value = nextName(list.name);
+        renderDetail();
+      };
+      act('Close today and continue tomorrow', start('tomorrow'), 'primary');
+      act('Close stall', start(true));
+      act(isAdmin() ? 'Add or change stock' : 'Add stock', () => openForm(list));
     }
     if (closing) {
-      act('Close and make the invoice', () => finish(list, risky), 'primary');
+      act(closing === 'tomorrow' ? 'Close today and make the next list' : 'Close and make the invoice', () => finish(list, risky), 'primary');
       act('Not yet', () => { closing = false; counted.clear(); renderDetail(); });
     }
     if (list.state === 'closing' && (list.message || list.attention?.length)) act('Try again', () => again('retry', 'Trying again.'), 'primary');
@@ -354,8 +370,24 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     const message = (risky.length ? 'A device may still hold sales that are not uploaded. Those will be invoiced separately when they arrive.\n\n' : '')
       + (sold ? 'Make the invoice for the ' + plural(sold, 'sold item') + (isAdmin() ? ' (' + money(list.amount) + ')' : '') + ' and free the other ' + sum(list.lines, 'left') + ' in Zoho?' : 'Nothing was sold. Cancel the Sales Order and free all the stock in Zoho?')
       + ' Nobody can sell from this list afterwards.';
+    const count = Object.fromEntries(list.lines.map(line => [line.zoho, counted.get(line.zoho) ?? line.left]));
+    if (closing === 'tomorrow') {
+      const name = detail.elements.tomorrow.value.trim();
+      const units = list.lines.reduce((total, line) => total + Math.min(count[line.zoho], line.left), 0);
+      if (!name) throw new Error("Give tomorrow's list a name.");
+      if (!units) throw new Error('Nothing is left for tomorrow. Press Not yet, then Close stall.');
+      if (!confirm((risky.length ? 'A device may still hold sales that are not uploaded. Those will be invoiced separately when they arrive.\n\n' : '')
+        + (sold ? 'Make the invoice for the ' + plural(sold, 'sold item') : 'Nothing was sold today. Cancel today\'s Sales Order') + ', and keep the ' + plural(units, 'unit') + ' left for “' + name + '”?')) return;
+      const id = crypto.randomUUID();
+      await call({ action: 'close', id: list.id, counted: count, tomorrow: id, name });
+      report = await api('stalls');
+      byId('notice').textContent = 'Today is closed' + (sold ? ' and its invoice is being made' : '') + '. This is the list for tomorrow.';
+      open(id);
+      void changed();
+      return;
+    }
     if (!confirm(message)) return;
-    await call({ action: 'close', id: list.id, counted: Object.fromEntries(list.lines.map(line => [line.zoho, counted.get(line.zoho) ?? line.left])) });
+    await call({ action: 'close', id: list.id, counted: count });
     closing = false;
     byId('notice').textContent = 'Stall closed. Zoho is being updated.';
     await load();

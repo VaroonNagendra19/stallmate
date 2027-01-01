@@ -128,6 +128,32 @@ class StallListScreens(BrowserCase):
         self.assertEqual([i["total"] for i in self.fake.invoices.values()], [400.0, 350.0])
         self.assertEqual(self.problems, [])
 
+    def test_close_today_and_continue_tomorrow(self):
+        _, page = self.device()
+        self.new_list(page, "Mall", {"Peppermint Oil 10ml": 6}, "Main")
+        page.click("nav [data-view=checkout]")
+        page.wait_for_selector(".product:has-text('6 left')")
+        self.add(page, "Peppermint", 2)
+        self.record(page)
+        page.click("nav [data-view=stall-lists]")
+        page.click(".stall")
+        page.click("#stall-buttons button:has-text('Close today and continue tomorrow')")
+        page.wait_for_selector("#tomorrow-name:visible")
+        self.assertEqual(page.input_value("#tomorrow-name input"), "Mall, day 2")
+        page.click("#stall-buttons button:has-text('Close today and make the next list')")
+        page.wait_for_selector("#stall-title:text-is('Mall, day 2')")
+        page.click("#stall-buttons button:has-text('Add stock')", timeout=30_000)
+        page.get_by_label("Units of Peppermint Oil 10ml").fill("10")
+        page.get_by_label("Units of Warehouse-only Oil").fill("3")
+        page.click("#stall-form .primary")
+        page.wait_for_selector("#stall-summary:has-text('13')")
+        page.click("nav [data-view=checkout]")
+        page.wait_for_selector(".product:has-text('10 left')")
+        page.wait_for_selector(".product:has-text('3 left')")
+        self.assertEqual([i["total"] for i in self.fake.invoices.values()], [700.0])
+        self.assertEqual(self.fake.items["11"]["stock"][MAIN], 98)
+        self.assertEqual(self.problems, [])
+
     def test_leftovers_start_the_next_list(self):
         _, admin = self.device("admin")
         self.new_list(admin, "Saturday", {"Peppermint Oil 10ml": 6})
@@ -180,7 +206,7 @@ class StallListScreens(BrowserCase):
         page.wait_for_selector("#stall-title:text-is('Adyar')")
         order, = self.fake.orders.values()
         self.assertEqual({line["item_id"]: line["quantity"] for line in order["line_items"]}, {"11": 4, "12": 2})
-        self.assertEqual(page.locator("#stall-buttons button").all_inner_texts(), ["Close stall"])  # changing it is for the admin
+        self.assertEqual(page.locator("#stall-buttons button").all_inner_texts(), ["Close today and continue tomorrow", "Close stall", "Add stock"])
         page.click("#stall-detail .back")
         page.wait_for_selector(".stall:has-text('Adyar')")
         # The scanner of the bill is not affected.
@@ -205,7 +231,7 @@ class StallListScreens(BrowserCase):
                     page.click(".stall")
                     page.wait_for_selector("#stall-buttons button")
                 if step == "close":
-                    page.click("#stall-buttons button:has-text('Close stall')")
+                    page.click("#stall-buttons button:has-text('Close today')")
                 page.wait_for_timeout(100)
                 wide = page.evaluate("""() => [document.documentElement.scrollWidth - innerWidth,
                     ...[...document.querySelectorAll('.table-wrap')].filter(box => box.offsetParent).map(box => box.scrollWidth - box.clientWidth)]""")

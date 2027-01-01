@@ -229,12 +229,71 @@ class StallListTest(ZohoServerTest):
         self.assertEqual(self.act("orders", cookie=self.cashier)[0], 200)
         seen = self.request("GET", "/api/stalls", self.cashier)[1]
         self.assertEqual((seen["lists"][0]["lines"][0]["left"], "amount" in seen["lists"][0], "held" in seen), (5, False, False))
-        for action in ("change", "remove", "end-day"):
+        self.assertEqual(self.act("change", cookie=self.cashier, id=stall, lines={PEPPERMINT: 4})[1]["error"],
+                         "You can only add stock. The list has 5 of Peppermint Oil 10ml; the admin can lower that.")
+        self.assertEqual(self.act("change", cookie=self.cashier, id=stall, lines={PEPPERMINT: 6})[0], 200)
+        for action in ("remove", "end-day"):
             self.assertEqual(self.act(action, cookie=self.cashier, id=stall, lines={}, counted={})[0], 403, action)
         self.sell(stall, [(PEP, 1)])
-        self.assertEqual(self.act("close", cookie=self.cashier, id=stall, counted={PEPPERMINT: 4}), (200, {}))
+        self.assertEqual(self.act("close", cookie=self.cashier, id=stall, counted={PEPPERMINT: 5}), (200, {}))
         self.sync.post_pending()
         self.assertEqual((self.report(stall)["state"], len(self.fake.invoices)), ("closed", 1))
+
+    def go_on(self, stall, counted, name="Mall, day 2"):
+        following = str(uuid4())
+        self.assertEqual(self.act("close", id=stall, counted=counted, tomorrow=following, name=name), (200, {}))
+        return following
+
+    def test_closing_for_today_goes_on_with_what_is_left(self):
+        for location, full in ((CHENNAI, 100), (STALL, 12)):
+            with self.subTest(location):
+                first = self.make({PEPPERMINT: 10, LAVENDER: 2} if location == STALL else {PEPPERMINT: 10}, location)
+                self.sell(first, [(PEP, 4)])
+                second = self.go_on(first, {PEPPERMINT: 5, LAVENDER: 2})  # one is missing
+                # It can be sold from at once, and the stock is never shown as free in between.
+                self.assertEqual((self.left(first), self.left(second)[PEPPERMINT]), (None, 5))
+                self.assertLessEqual(self.stall_stock(location=location), full - 10)
+                self.assertEqual(self.sell(second, [(PEP, 1)])[0], 200)
+                self.sync.post_pending()
+                self.assertEqual((self.report(first)["state"], self.report(second)["state"]), ("closed", "open"))
+                self.assertEqual((self.stock(PEPPERMINT, location), self.stall_stock(location=location)), (full - 4, full - 4 - 5))
+                # Day 2: more stock from the same place, by the cashier.
+                self.assertEqual(self.act("change", cookie=self.cashier, id=second, lines={PEPPERMINT: 7})[0], 200)
+                self.assertEqual(self.left(second)[PEPPERMINT], 6)
+                self.sell(second, [(PEP, 2)])
+                third = self.go_on(second, {PEPPERMINT: 4}, "Mall, day 3")
+                self.sync.post_pending()
+                self.close(third)
+                self.assertEqual((self.stock(PEPPERMINT, location), self.stall_stock(location=location)), (full - 7, full - 7))
+                self.assertEqual([self.report(entry)["invoices"] for entry in (first, second, third)][2], 0)
+        self.assertEqual(len([o for o in self.fake.orders.values() if o["status"] != "void"]), 4)
+
+    def test_going_on_while_zoho_is_down_keeps_selling(self):
+        first = self.make({PEPPERMINT: 10})
+        self.sell(first, [(PEP, 4)])
+        self.fake.down = True
+        second = self.go_on(first, {PEPPERMINT: 6})
+        self.sync.post_pending()
+        self.assertEqual((self.report(first)["state"], self.report(second)["state"], self.stall_stock()), ("closing", "making", 0))
+        self.assertEqual(self.sell(second, [(PEP, 2)])[0], 200)
+        self.assertEqual(self.act("close", id=second, counted={})[0], 400)
+        self.assertEqual(self.act("remove", id=second)[0], 400)
+        self.assertEqual(self.act("make", id=second)[0], 502)
+        self.fake.down = False
+        for _ in range(3):
+            with self.ledger.connect() as db:
+                db.execute("UPDATE stall_lists SET next_try=0")
+                db.execute("UPDATE zoho_sales SET next_try=0")
+            self.sync.post_pending()
+        self.assertEqual((self.report(first)["state"], self.report(second)["state"], self.left(second)), ("closed", "open", {PEPPERMINT: 4}))
+        self.close(second)
+        self.assertEqual((self.stock(PEPPERMINT, STALL), self.stall_stock(), len(self.fake.orders)), (6, 6, 2))
+
+    def test_nothing_left_cannot_go_on(self):
+        stall = self.make({PEPPERMINT: 2})
+        self.sell(stall, [(PEP, 2)])
+        self.assertEqual(self.act("close", id=stall, counted={PEPPERMINT: 0}, tomorrow=str(uuid4()), name="x")[0], 400)
+        self.assertEqual(self.report(stall)["state"], "open")
 
     def test_an_office_sale_is_invoiced_at_once_from_the_main_stock(self):
         stall = self.make({PEPPERMINT: 10})
