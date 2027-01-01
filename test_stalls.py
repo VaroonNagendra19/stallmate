@@ -495,6 +495,7 @@ class DayInvoiceTest(StallListTest):
         report = self.report(second)
         self.assertEqual([(d["bills"], d["units"]) for d in report["days"]], [(2, 5), (1, 2)])
         self.assertEqual(report["best"][0], {"name": "Peppermint Oil 10ml", "sold": 4})
+        self.assertEqual((len(report["best"]), report["slow"]), (2, []))
         self.assertEqual(self.report(first)["days"], report["days"])
         seen = next(entry for entry in self.request("GET", "/api/stalls", self.cashier)[1]["lists"] if entry["id"] == second)
         self.assertNotIn("amount", seen["days"][0])

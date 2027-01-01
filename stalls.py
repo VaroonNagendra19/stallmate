@@ -380,8 +380,10 @@ class StallLists:
                 taken.setdefault(row["zoho"], row["name"])
                 moved[row["zoho"]] = moved.get(row["zoho"], 0) + row["sold"]
         ranked = sorted(({"name": taken[item], "sold": sold} for item, sold in moved.items()), key=lambda row: (-row["sold"], row["name"]))
+        best = [row for row in ranked if row["sold"] > 0][:3]
+        # A product is never both a best seller and a slow one.
         return {"days": [{"day": day, **figures} for day, figures in sorted(days.items())],
-                "best": [row for row in ranked if row["sold"] > 0][:3], "slow": ranked[::-1][:3] if len(ranked) > 3 else []}
+                "best": best, "slow": [row for row in ranked[::-1] if row not in best][:3]}
 
     def close(self, list_id, counted, by, tomorrow=None, cash=None):
         """Stops selling from the list. The background worker does the rest, so a slow Zoho holds nobody up.

@@ -410,7 +410,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       const part = element('div');
       const items = element('ol');
       items.append(...rows.map(row => element('li', row.name + ': ' + (row.sold === 1 ? '1 sold' : row.sold + ' sold'))));
-      part.append(element('strong', title), rows.length ? items : element('p', title === 'Slowest' ? 'Shown when the list has more than 3 products.' : 'Nothing sold yet.'));
+      part.append(element('strong', title), rows.length ? items : element('p', title === 'Slowest' ? 'Every product is among the best sellers.' : 'Nothing sold yet.'));
       return part;
     };
     const movers = element('div', undefined, 'movers');
