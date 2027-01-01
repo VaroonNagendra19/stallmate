@@ -3,6 +3,7 @@ import { addSale, billDiscount, paise, productForBarcode, customerDetails, searc
 import { createScanner, testBarcodeReader } from './scanner.js';
 import { labelDecoder, testLabelReader } from './label.js';
 import { stallLists } from './stalls.js';
+import { helpChat } from './chat.js';
 
 // Asked for the "desktop site", a phone shows a page of about 980 pixels on its narrow screen, so everything is tiny.
 const fitScreen = () => document.documentElement.classList.toggle('phone-desktop',
@@ -153,6 +154,7 @@ function setRole(next) {
   byId('sidebar').hidden = byId('menu').hidden = !role;
   if (byId('register').hidden) setMenu(false);
   byId('sign-out').hidden = !role;
+  chat.reset(!!role);
   byId('session-label').textContent = role === 'admin' ? 'Admin' : role === 'cashier' ? user.name : '';
   updateTabs();
   discountUnit = '₹';
@@ -1072,7 +1074,7 @@ function showStanding(next, signedIn) {
   byId('standing-again').hidden = where !== 'waiting';
   byId('help-banner').hidden = !where || where === 'waiting';
   // A new shop has nothing to open yet.
-  if (signedIn && where === 'waiting') byId('register').hidden = byId('sidebar').hidden = byId('menu').hidden = true;
+  if (signedIn && where === 'waiting') byId('ask').hidden = byId('register').hidden = byId('sidebar').hidden = byId('menu').hidden = true;
   return where !== 'waiting';
 }
 byId('standing-again').addEventListener('click', () => location.reload());
@@ -1111,6 +1113,7 @@ async function openView(view) {
   if (view === 'settings' || view === 'zoho-connect') await loadConnection();
   if (['settings', 'discount-settings', 'invoice-settings'].includes(view)) await loadDiscount();
   if (view === 'settings' || view === 'threadline-connect') await loadThreadline();
+  if (view === 'settings' || view === 'chat-settings') await chat.loadSettings();
   showPlan();
   if (view === 'business-settings') byId('business-form').elements.business.value = shop().business;
 }
@@ -2044,6 +2047,24 @@ const stalls = stallLists({ byId, element, button, run, money, clock, selectView
   }
 }, changed: syncRegister });
 
+// ---- The help chat ----
+const currentView = () => document.querySelector('#register > section:not([hidden])')?.id ?? '';
+const chat = helpChat({ byId, element, api, currentView, isAdmin: () => role === 'admin', openView: view => run(() => openView(view)),
+  // Products typed into this device only: the chat must not start a shared list without them.
+  localProducts: () => !sharedMode && !zohoMode && !!state?.products.length,
+  changed: async () => {
+    await syncRegister();
+    const view = currentView();
+    if (['settings', 'business-settings', 'discount-settings', 'invoice-settings', 'zoho-sync'].includes(view)) await run(() => openView(view));
+  } });
+byId('chat-form').addEventListener('submit', event => {
+  event.preventDefault();
+  run(async () => {
+    await chat.saveSettings();
+    byId('notice').textContent = 'Saved.';
+  });
+});
+
 // ---- Connection, and preparing for offline billing ----
 function setServer(next) {
   if (!navigator.onLine) next = 'offline';
@@ -2088,7 +2109,7 @@ byId('chip-attention').addEventListener('click', () => run(async () => {
 }));
 
 const files = {
-  app: ['./', './index.html', './style.css', './app.js', './store.js', './register.js', './scanner.js', './label.js', './stalls.js'],
+  app: ['./', './index.html', './style.css', './app.js', './store.js', './register.js', './scanner.js', './label.js', './stalls.js', './chat.js', './chat.css'],
   barcode: ['./node_modules/@zxing/library/umd/index.min.js'],
   label: ['./node_modules/tesseract.js/dist/tesseract.esm.min.js', './node_modules/tesseract.js/dist/worker.min.js',
     './node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'],

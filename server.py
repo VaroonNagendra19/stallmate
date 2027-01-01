@@ -23,6 +23,7 @@ from uuid import UUID, uuid4
 import plans
 import threadline
 import zoho
+from helpchat.chat import Chat, Keys, Problem
 
 ROOT = Path(__file__).resolve().parent
 INDIA = timezone(timedelta(hours=5, minutes=30))
@@ -35,7 +36,7 @@ STATIC = {
     "/": "index.html", "/index.html": "index.html", "/app.js": "app.js",
     "/register.js": "register.js", "/store.js": "store.js", "/scanner.js": "scanner.js",
     "/style.css": "style.css", "/sw.js": "sw.js",
-    "/label.js": "label.js", "/stalls.js": "stalls.js",
+    "/label.js": "label.js", "/stalls.js": "stalls.js", "/chat.js": "chat.js", "/chat.css": "chat.css",
     **{f"/fonts/poppins-{weight}.woff2": f"fonts/poppins-{weight}.woff2" for weight in (400, 500, 600)},
     **{f"/{path}": path for path in (
         "node_modules/tesseract.js/dist/tesseract.esm.min.js", "node_modules/tesseract.js/dist/worker.min.js",
@@ -485,6 +486,7 @@ class Shop:
         self.ledger = ledger
         self.zoho = zoho_sync
         self.threadline = threadline.ThreadlineSync(ledger)
+        self.keys = Keys(Path(ledger.path).parent)  # people's own AI keys, for the help chat
         self.passwords = ledger.credentials()
         self.sessions = {}
         self.attempts = {}
@@ -538,6 +540,7 @@ def clean_password(value, shortest):
 
 class Handler(BaseHTTPRequestHandler):
     base = "/"  # where this shop's pages start
+    support_by = "mail"  # how a question reaches us. With many shops: "tickets"
 
     @property
     def shop(self):
@@ -778,6 +781,8 @@ class Handler(BaseHTTPRequestHandler):
         self.shop.ledger.update_cashier(cashier["id"], password=password, active=active)
         if password is not None or active is False:
             self.end_sessions(None, cashier["id"])
+        if active is False:
+            self.shop.keys.remove(cashier["id"])
         self.reply({})
 
     def stamp(self, sale, body, user):
@@ -1097,6 +1102,23 @@ class Handler(BaseHTTPRequestHandler):
             raise ClientError(502 if error.retry else 400, str(error))
         self.reply(result)
 
+    def help_chat(self, path, user):
+        """The Ask button on every page. See helpchat/chat.py."""
+        try:
+            self.reply(Chat(self, user).answer(path.removeprefix("/api/ask").strip("/"), self.read_body() if self.command == "POST" else None))
+        except Problem as problem:
+            raise ClientError(problem.status, str(problem)) from None
+
+    def ask_support(self, user, subject, text, page="", trouble=""):
+        """Our own shop has no Help page, so its questions go by mail."""
+        import tickets  # it needs this file first
+        if not all(os.environ.get(name) for name in ("SMTP_HOST", "SMTP_USER", "SMTP_PASS")):
+            raise ClientError(503, "This server cannot send mail. Write to support@zoftiq.com; you can copy the text above.")
+        shop = self.shop.ledger.business()["business"] or "StallMate"
+        tickets.send_mail(os.environ.get("SUPPORT_MAIL", "support@zoftiq.com"), f"StallMate: {' '.join(subject.split())}",
+                          f"{text}\n\nFrom: {user['name']}, {shop}\nPage: {page or '-'}\n" + (f"What went wrong: {trouble}\n" if trouble else ""))
+        return None
+
     def route(self):
         self.answer(urlsplit(self.path))
 
@@ -1125,6 +1147,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ClientError(404, "Page unavailable.")
         if role is None:
             raise ClientError(401, "Sign in to continue.")
+        if url.path == "/api/ask" or url.path.startswith("/api/ask/"):
+            return self.help_chat(url.path, user)
         protected = (("GET", "/api/sales"), ("GET", "/api/items-sold"), ("POST", "/api/refunds"), ("POST", "/api/passwords"),
                      ("GET", "/api/cashiers"), ("POST", "/api/cashiers"), ("GET", "/api/zoho"), ("POST", "/api/zoho"),
                      ("GET", "/api/transfers"), ("POST", "/api/transfers"),

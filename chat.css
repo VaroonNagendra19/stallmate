@@ -1,0 +1,49 @@
+/* The help chat: a button in the header, and a panel that is the whole screen on a phone */
+#ask{padding:.4rem .8rem;background:var(--sun);border-color:var(--sun);color:var(--leaf-dark);font-weight:600}
+#ask-panel{position:fixed;z-index:25;right:1.25rem;bottom:1.25rem;display:flex;flex-direction:column;width:min(25rem,calc(100vw - 2rem));height:min(42rem,calc(100dvh - var(--header) - 2.5rem));overflow:hidden;background:var(--card);border:1px solid var(--line);border-radius:18px;box-shadow:0 20px 60px #12362a55}
+.ask-head{display:flex;align-items:center;gap:.25rem;padding:.7rem .6rem .7rem 1.1rem;border-bottom:1px solid var(--line)}
+.ask-head div{flex:1}
+.ask-head h2{font-size:1.1rem}
+.ask-head small{display:block}
+#ask-panel button{min-height:2.5rem;padding:.35rem .85rem;font-size:.9rem;white-space:normal;text-align:left}
+#ask-panel .plain{border-color:transparent;background:none;color:var(--leaf);padding-inline:.5rem}
+.ask-head .plain:last-child{min-width:2.5rem;font-size:1.4rem!important;justify-content:center}
+.ask-list{flex:1;display:flex;flex-direction:column;gap:.9rem;overflow-y:auto;overscroll-behavior:contain;padding:1rem 1.1rem;font-size:.95rem}
+.ask-list>*{flex:none}
+.ask-list>.plain{align-self:flex-start}
+.ask-list p{white-space:pre-line;overflow-wrap:anywhere}
+.ask-list small:empty{display:none}
+.ask-form{display:flex;gap:.5rem;padding:.75rem;padding-bottom:max(.75rem,env(safe-area-inset-bottom));border-top:1px solid var(--line)}
+.ask-form button{flex:none}
+.ask-tries{display:grid;justify-items:start;gap:.45rem}
+.ask-mine{align-self:flex-end;max-width:85%;padding:.5rem .9rem;border-radius:16px 16px 4px 16px;background:var(--leaf);color:#fff}
+.ask-answer,.ask-card,.ask-pick{display:grid;gap:.65rem}
+.ask-answer>.plain,.ask-pick button{justify-self:start}
+.ask-pick .picked{border-color:var(--leaf);background:var(--sprout)}
+.ask-card{padding:.9rem 1rem;border:1px solid var(--line);border-radius:var(--radius)}
+.ask-card dl{display:grid;gap:.55rem;margin:0}
+.ask-card dt{color:var(--muted);font-size:.82rem}
+.ask-card dd{display:flex;flex-wrap:wrap;gap:.15rem .5rem;margin:0;overflow-wrap:anywhere}
+.ask-card dd span,.ask-card dd i{color:var(--muted);font-style:normal}
+.ask-card ol,.ask-answer ol{display:grid;gap:.35rem;margin:0;padding-left:1.25rem}
+.ask-card a{color:var(--leaf);font-weight:500}
+.ask-card textarea{width:100%;padding:.6rem .8rem;border:1px solid var(--edge);border-radius:10px;color:inherit;font:inherit;font-weight:400;resize:vertical}
+.ask-answer details{padding:.6rem .9rem;border:1px solid var(--line);border-radius:var(--radius)}
+.ask-answer summary{cursor:pointer;font-weight:500}
+.ask-answer details[open] summary{margin-bottom:.5rem}
+.ask-answer details button{margin-top:.65rem}
+.ask-saved{color:#2f7d46}
+.ask-error{color:var(--alert)}
+#chat-form .check{align-items:flex-start}
+#chat-form input{flex:none;margin-top:.15rem}
+#chat-form .check small{display:block;font-weight:400}
+@media(max-width:639px){#ask-panel{inset:0;width:auto;height:auto;border:0;border-radius:0}}
+@media(max-width:560px){
+  #ask span{display:none}
+  #ask{padding:.4rem .6rem}
+  header{gap:.5rem}
+  .status{flex:none;gap:.5rem}
+  .status #sign-out{padding-inline:.6rem}
+  .status #session-label{max-width:4.5rem}
+  .title h1,.title p{overflow:hidden;text-overflow:ellipsis}
+}
