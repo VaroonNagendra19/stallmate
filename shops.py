@@ -32,7 +32,7 @@ TRIAL_DAYS = 15
 CONSOLE_SESSION = 8 * 60 * 60
 CONSOLE_PASSWORD = 12
 RESET_HOURS = 24
-TERMS = "2027-01-01"  # change this when the wording of pages/terms.html changes
+TERMS = "2027-01-01-2"  # change this when the wording of pages/terms.html changes
 CODE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PAGES = {"/": "home.html", "/signup": "signup.html", "/reset": "reset.html", "/terms": "terms.html",
          "/pages.css": "pages.css", "/pages.js": "pages.js"}
@@ -264,6 +264,7 @@ Directory.copy_to = Ledger.copy_to
 
 class ShopsHandler(Handler):
     allow = False
+    support_by = "tickets"
     current = None
     row = None
 
@@ -332,7 +333,7 @@ class ShopsHandler(Handler):
         state = standing(self.row)
         if state == "waiting":
             raise ClientError(403, "We are checking your new shop. You can start as soon as we approve it.", "waiting")
-        if state in ("ended", "paused") and self.command != "GET" and path not in ("/api/sales", "/api/passwords", "/api/help"):
+        if state in ("ended", "paused") and self.command != "GET" and path not in ("/api/sales", "/api/passwords", "/api/help") and not path.startswith("/api/ask"):
             raise ClientError(402, self.closed(state), state)
 
     def closed(self, state):

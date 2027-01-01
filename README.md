@@ -310,6 +310,13 @@ offline stall allocations. Keep walk-away stall receipts out of Shiprocket.
 Add backups, approved GST settings, and a tested
 multi-device allocation model before live use.
 
+## Help chat
+**Ask** at the top of every page finds the steps in the written help. With the person's own AI key (Groq, Claude, ChatGPT, Grok or Gemini) it
+answers in their words and sets things up: it shows a card, and only **Save** changes anything. Under **Settings > Help chat** the admin decides
+whether people may use their own key, and whether the chat may answer from the shop's records (off at first). The code is in `helpchat/` and
+`chat.js`; `CLAUDE.md` says what to add with a new setting or page. Keys are kept locked in `own-ai.sqlite3` beside the ledger, and the key that
+opens them in `own-ai.key`. Neither is in a backup: after a restore people add their AI key again.
+
 ## Plans
 For a shop that buys StallMate, set `POS_PLAN` to `starter`, `growth` or `business`. What each opens is in `plans.py`. Without `POS_PLAN` everything is open.
 
