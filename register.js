@@ -25,6 +25,18 @@ export function customerDetails({ name = '', phone = '', email = '' }) {
   return Object.keys(entered).length ? entered : undefined;
 }
 
+/**
+ * How a sale was paid, as [[method, paise], …]. "total" is what is left after returns: each way loses its share,
+ * and the paise lost to rounding go to the first way.
+ */
+export function paidBy(sale, total = sale.total) {
+  const paid = sale.payment === 'Split' ? Object.entries(sale.split) : [[sale.payment, sale.total]];
+  if (total === sale.total || !sale.total) return paid;
+  const shares = paid.map(([method, amount]) => [method, Math.floor(amount * total / sale.total)]);
+  shares[0][1] += total - shares.reduce((sum, [, amount]) => sum + amount, 0);
+  return shares;
+}
+
 /** "discount" is an amount off the whole bill, or a Map from SKU to the amount off that product's line. */
 export function addSale(state, cart, discount, payment, confirmed, identity) {
   if (!cart.size) throw new Error('Add a product to the sale.');
@@ -50,6 +62,14 @@ export function addSale(state, cart, discount, payment, confirmed, identity) {
     discount = items.reduce((sum, item) => sum + (item.discount ?? 0), 0);
   }
   if (discount > subtotal) throw new Error('Discount cannot exceed the subtotal.');
+  // Checked before any stock is taken off, so a refused sale changes nothing.
+  const total = subtotal - discount;
+  if (payment === 'Split') {
+    // Part paid one way, the rest another. Both parts are needed, and they must make up the total.
+    const parts = Object.entries(identity.split ?? {});
+    if (parts.length !== 2 || parts.some(([, amount]) => !Number.isSafeInteger(amount) || amount <= 0)) throw new Error('Enter how much is paid each way.');
+    if (parts.reduce((sum, [, amount]) => sum + amount, 0) !== total) throw new Error('The two amounts must add up to the total.');
+  } else delete identity.split;
   // Round the cumulative share so all line discounts sum exactly to the bill discount.
   let running = 0;
   let allocated = 0;
@@ -60,7 +80,7 @@ export function addSale(state, cart, discount, payment, confirmed, identity) {
     allocated = cumulative;
     state.products.find(product => product.sku === item.sku).stock -= item.quantity;
   }
-  state.sales.unshift({ ...identity, items, discount, subtotal, total: subtotal - discount, payment, returns: [], sync: 'local' });
+  state.sales.unshift({ ...identity, items, discount, subtotal, total, payment, returns: [], sync: 'local' });
 }
 
 export function addReturn(state, saleId, quantities, restock, identity) {

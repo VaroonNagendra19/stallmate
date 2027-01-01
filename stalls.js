@@ -1,5 +1,5 @@
 /** The Stall lists pages: take stock to a stall, follow what is left and close it. Changing the stock of a list is for the admin. */
-export function stallLists({ byId, element, button, run, money, clock, selectView, scanLabels, isAdmin, api, changed }) {
+export function stallLists({ byId, element, button, run, money, clock, selectView, scanLabels, printList, isAdmin, api, changed }) {
   const call = body => api('stalls', body);
   const form = byId('stall-form').querySelector('form');
   const detail = byId('stall-detail').querySelector('form');
@@ -24,6 +24,8 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
   };
   const stateText = list => ({ making: list.follows ? 'Ready to sell, Sales Order being made' : 'Not in Zoho yet', closing: 'Closing: sending the invoices', closed: 'Closed ' + (list.closed ? clock(list.closed) : ''), open: '' })[list.state];
   // A quantity typed in a box: nothing counts as 0, anything but whole units as not valid.
+  // Rupees typed in a box, in paise: nothing counts as no answer, anything else not valid as NaN.
+  const rupees = input => input.value.trim() === '' ? undefined : /^\d{1,8}(\.\d{1,2})?$/.test(input.value.trim()) ? Math.round(Number(input.value.trim()) * 100) : NaN;
   const whole = input => input.value.trim() === '' ? 0 : /^\d{1,6}$/.test(input.value.trim()) ? Number(input.value) : NaN;
   function cells(row, ...values) {
     for (const value of values) {
@@ -283,6 +285,8 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     if (list.state === 'closing') notes.push([report.paused ? 'Zoho sync is paused. The invoices are made when you resume it under Zoho sync.'
       : list.message ? 'Zoho: ' + list.message : 'Selling has stopped. ' + 'The ' + plural(list.waiting, 'bill') + ' are being invoiced; you can leave this page.', !!list.message]);
     for (const text of new Set(list.attention ?? [])) notes.push(['Zoho did not accept a bill: ' + text, true]);
+    const money_ = !closing && cashNote(list);
+    if (money_) notes.push(money_);
     byId('stall-message').replaceChildren(...notes.map(([text, bad]) => element('p', text, bad ? 'note bad' : 'note')));
     const cards = [['Taken', sum(list.lines, 'taken')], ['Sold', sum(list.lines, 'sold')], [ended ? 'Not sold' : 'Left', sum(list.lines, 'left')], ...(isAdmin() ? [[plural(list.bills, 'bill'), money(list.amount)]] : [['Bills', list.bills]])];
     byId('stall-summary').replaceChildren(...cards.map(([label, value]) => {
@@ -292,6 +296,10 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     }));
     byId('close-help').hidden = !closing;
     byId('tomorrow-name').hidden = closing !== 'tomorrow';
+    byId('cash-count').hidden = !closing;
+    if (!closing) detail.elements.cashStart.value = detail.elements.cashCounted.value = '';
+    renderCash(list);
+    renderReport(list);
     detail.classList.toggle('counting', closing || ended);
     const head = element('tr');
     const extra = closing ? 'Counted' : ended ? 'Counted' : '';
@@ -336,7 +344,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     };
     if (list.state === 'making' && (!list.follows || list.message)) {
       act('Try again', () => again('make', 'Sales Order made in Zoho.'), 'primary');
-      if (isAdmin()) act('Remove this list', async () => { if (confirm('Remove this list? Nothing was sold from it.')) await again('remove', 'List removed.'); });
+      if (isAdmin() && !list.follows) act('Remove this list', async () => { if (confirm('Remove this list? Nothing was sold from it.')) await again('remove', 'List removed.'); });
     }
     if (list.state === 'open' && !closing) {
       const start = how => async () => {
@@ -354,10 +362,69 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       act('Not yet', () => { closing = false; counted.clear(); renderDetail(); });
     }
     if (list.state === 'closing' && (list.message || list.attention?.length)) act('Try again', () => again('retry', 'Trying again.'), 'primary');
+    if (!closing) act('Print list', () => printList({ name: list.name, order: list.order, place: place(list), rows: list.lines.filter(line => line.taken).map(line => ({ ...line, left: line.left })) }));
     byId('stall-buttons').replaceChildren(...buttons);
   }
+  /** While closing, the admin sees what the cash box should hold. The cashier counts without knowing, so a gap shows. */
+  function renderCash(list) {
+    const note = byId('cash-expected');
+    if (closing) {
+      const start = rupees(detail.elements.cashStart) ?? 0;
+      const box = rupees(detail.elements.cashCounted);
+      if (Number.isNaN(start) || Number.isNaN(box)) note.textContent = 'Enter the cash as an amount, like 500 or 500.50.';
+      else if (!isAdmin() || !list.takings) note.textContent = 'Count the cash in the box. The admin sees if it matches the sales.';
+      else {
+        const expected = start + list.takings.Cash;
+        note.textContent = 'Should be ' + money(expected) + ' (' + money(start) + ' change + ' + money(list.takings.Cash) + ' cash sales). UPI ' + money(list.takings.UPI) + ', card ' + money(list.takings.Card) + '.'
+          + (box === undefined ? '' : box === expected ? ' The count matches.' : box < expected ? ' ' + money(expected - box) + ' short.' : ' ' + money(box - expected) + ' over.');
+      }
+    }
+  }
+  function cashNote(list) {
+    const cash = list.cash ?? {};
+    if (cash.counted === undefined) return list.takings && list.state !== 'open' ? ['Sales: cash ' + money(list.takings.Cash) + ', UPI ' + money(list.takings.UPI) + ', card ' + money(list.takings.Card) + '.', false] : undefined;
+    if (cash.expected === undefined) return ['Cash counted at closing: ' + money(cash.counted) + '.', false];
+    const gap = cash.counted - cash.expected;
+    return ['Cash: counted ' + money(cash.counted) + ', should be ' + money(cash.expected) + ' (' + money(cash.start ?? 0) + ' change + ' + money(list.takings.Cash) + ' cash sales). '
+      + (gap === 0 ? 'It matches.' : money(Math.abs(gap)) + (gap < 0 ? ' short.' : ' over.')) + ' UPI ' + money(list.takings.UPI) + ', card ' + money(list.takings.Card) + '.', gap < 0];
+  }
+
+  /** A simple report over every day of the stall: sales by day, and what sold most and least. */
+  function renderReport(list) {
+    const box = byId('stall-report');
+    if (closing || !list.days?.length) return box.replaceChildren();
+    const table = element('table');
+    const head = element('tr');
+    head.append(...['Day', 'Bills', 'Units sold', ...(isAdmin() ? ['Sales'] : [])].map(text => element('th', text)));
+    const thead = element('thead');
+    thead.append(head);
+    const tbody = element('tbody');
+    tbody.append(...list.days.map(day => {
+      const when = new Date(day.day + 'T12:00:00+05:30').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+      return cells(element('tr'), when, day.bills, day.units, ...(isAdmin() ? [money(day.amount)] : []));
+    }));
+    table.append(thead, tbody);
+    const wrap = element('div', undefined, 'table-wrap');
+    wrap.append(table);
+    const ranks = (title, rows) => {
+      const part = element('div');
+      const items = element('ol');
+      items.append(...rows.map(row => element('li', row.name + ': ' + (row.sold === 1 ? '1 sold' : row.sold + ' sold'))));
+      part.append(element('strong', title), rows.length ? items : element('p', title === 'Slowest' ? 'Shown when the list has more than 3 products.' : 'Nothing sold yet.'));
+      return part;
+    };
+    const movers = element('div', undefined, 'movers');
+    movers.append(ranks('Best sellers', list.best), ranks('Slowest', list.slow));
+    box.replaceChildren(element('h3', list.days.length > 1 ? 'Stall report: every day of this stall' : 'Stall report'), wrap, movers);
+  }
+  detail.elements.cashStart.addEventListener('input', () => renderCash(find(shown)));
+  detail.elements.cashCounted.addEventListener('input', () => renderCash(find(shown)));
+
   async function finish(list, risky) {
     if ([...counted.values()].some(Number.isNaN)) throw new Error('Enter a whole number for every product you counted.');
+    const start = rupees(detail.elements.cashStart), box = rupees(detail.elements.cashCounted);
+    if (Number.isNaN(start) || Number.isNaN(box)) throw new Error('Enter the cash as an amount, like 500 or 500.50.');
+    const cash = box === undefined ? {} : { start: start ?? 0, counted: box };
     report = await api('stalls');
     const latest = find(list.id);
     if (latest?.state !== 'open' || latest.lines.length !== list.lines.length || latest.lines.some((line, index) => line.left !== list.lines[index].left)) {
@@ -379,7 +446,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       if (!confirm((risky.length ? 'A device may still hold sales that are not uploaded. Those will be invoiced separately when they arrive.\n\n' : '')
         + (sold ? 'Make the invoice for the ' + plural(sold, 'sold item') : 'Nothing was sold today. Cancel today\'s Sales Order') + ', and keep the ' + plural(units, 'unit') + ' left for “' + name + '”?')) return;
       const id = crypto.randomUUID();
-      await call({ action: 'close', id: list.id, counted: count, tomorrow: id, name });
+      await call({ action: 'close', id: list.id, counted: count, tomorrow: id, name, cash });
       report = await api('stalls');
       byId('notice').textContent = 'Today is closed' + (sold ? ' and its invoice is being made' : '') + '. This is the list for tomorrow.';
       open(id);
@@ -387,7 +454,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       return;
     }
     if (!confirm(message)) return;
-    await call({ action: 'close', id: list.id, counted: count });
+    await call({ action: 'close', id: list.id, counted: count, cash });
     closing = false;
     byId('notice').textContent = 'Stall closed. Zoho is being updated.';
     await load();

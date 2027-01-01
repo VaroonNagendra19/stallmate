@@ -230,6 +230,27 @@ def sellable(location):
     return int(min(float(count) for count in counts if count not in (None, "")))
 
 
+METHODS = ("Cash", "UPI", "Card")
+
+
+def paid_by(sale, total=None):
+    """How a sale was paid, as {method: paise}. "total" is what is left of it after returns: each way loses its share."""
+    paid = dict(sale["split"]) if sale.get("payment") == "Split" else {sale["payment"]: sale["total"]}
+    total = sale["total"] if total is None else total
+    if total == sale["total"] or not sale["total"]:
+        return paid
+    shares = {method: amount * total // sale["total"] for method, amount in paid.items()}
+    # The paise lost to rounding go to the first way, so the shares still add up.
+    first = next(iter(shares))
+    shares[first] += total - sum(shares.values())
+    return shares
+
+
+def paid_text(sale):
+    paid = paid_by(sale)
+    return " and ".join(f"{method} ₹{amount / 100:.2f}" for method, amount in paid.items()) if len(paid) > 1 else sale["payment"]
+
+
 def rupees(amount):
     return round(amount / 100, 2)
 
@@ -768,7 +789,7 @@ class ZohoSync:
         day = datetime.fromisoformat(sale["time"]).astimezone(INDIA).date().isoformat()
         cashier = sale.get("cashier", {}).get("name", "Unassigned")
         customer = ", ".join(sale.get("customer", {}).values())
-        notes = f"{'Office' if sale.get('office') else 'Stall'} sale. Paid by {sale['payment']}. Cashier: {cashier}." + (f" Customer: {customer}" if customer else "")
+        notes = f"{'Office' if sale.get('office') else 'Stall'} sale. Paid by {paid_text(sale)}. Cashier: {cashier}." + (f" Customer: {customer}" if customer else "")
         invoice = self.make_invoice(reference, day, sale["items"], links or {}, notes, state["invoice_id"])
         if not state["invoice_id"]:
             state = self.record(sale["id"], state="invoiced", invoice_id=str(invoice["invoice_id"]),
@@ -776,9 +797,17 @@ class ZohoSync:
                                 posted=now())
         balance = paise(invoice.get("balance"))
         total = paise(invoice.get("total"))
-        if balance > 0 and not state["payment_id"]:
-            payment = self.pay_invoice(state["invoice_id"], sale["payment"], min(balance, sale["total"]), day, reference)
-            self.record(sale["id"], payment_id=payment)
+        paid = paid_by(sale)
+        # One payment for each way it was paid. A split sale keeps its payments as {method: id}.
+        done = json.loads(state["payment_id"]) if (state["payment_id"] or "").startswith("{") else (
+            {sale["payment"]: state["payment_id"]} if state["payment_id"] else {})
+        for method, amount in paid.items():
+            if balance <= 0 or method in done:
+                continue
+            amount = min(amount, balance)
+            done[method] = self.pay_invoice(state["invoice_id"], method, amount, day, reference if len(paid) == 1 else f"{reference}-{method}")
+            balance -= amount
+            self.record(sale["id"], payment_id=done[method] if len(paid) == 1 else json.dumps(done))
         if total != sale["total"]:
             # Usually GST rounding or an item price set without GST in Zoho. Someone should look.
             self.record(sale["id"], state="review", invoice_total=total, message=(

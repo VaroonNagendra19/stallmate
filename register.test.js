@@ -1,4 +1,4 @@
-import { useStock } from './register.js';
+import { useStock, paidBy } from './register.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { addSale, addReturn, customerDetails, paise, productForBarcode, searchProducts, nextCatalogue, totalItems, billDiscount } from './register.js';
@@ -161,4 +161,18 @@ test('a device moves to the first stall list, and asks when there are several', 
   assert.deepEqual([state.list, sku()], [undefined, '']);
   useStock(state, 'c');
   assert.equal(sku(), 'c');
+});
+
+test('a bill can be paid partly in cash and the rest by UPI', () => {
+  const state = { products: [{ sku: 'A', name: 'A', price: 10000, stock: 5 }], sales: [] };
+  const cart = new Map([['A', 3]]);
+  assert.throws(() => addSale(state, cart, 0, 'Split', true, { id: '1', split: { Cash: 10000, UPI: 10000 } }), /add up to the total/);
+  assert.throws(() => addSale(state, cart, 0, 'Split', true, { id: '1', split: { Cash: 30000, UPI: 0 } }), /each way/);
+  assert.equal(state.products[0].stock, 5);
+  addSale(state, cart, 0, 'Split', true, { id: '1', split: { Cash: 10000, UPI: 20000 } });
+  assert.deepEqual(paidBy(state.sales[0]), [['Cash', 10000], ['UPI', 20000]]);
+  assert.deepEqual(paidBy(state.sales[0], 10001), [['Cash', 3334], ['UPI', 6667]]);
+  assert.deepEqual(paidBy({ payment: 'UPI', total: 500 }), [['UPI', 500]]);
+  addSale(state, new Map([['A', 1]]), 0, 'Cash', false, { id: '2', split: { Cash: 1 } });
+  assert.equal(state.sales[0].split, undefined);
 });

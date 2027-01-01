@@ -16,8 +16,8 @@ import zoho
 SMALL_BILL = 200_00  # paise: with an invoice for each bill, smaller ones still share one (CGST section 31(3)(b), rule 46)
 DONE = ("paid", "review", "skipped")
 COLUMNS = ("id", "name", "location", "lines", "state", "order_id", "order_number", "own", "created", "created_by", "closing", "closed",
-           "closed_by", "counted", "netted", "released", "message", "attempts", "next_try", "follows")
-JSON_COLUMNS = ("lines", "counted", "netted")
+           "closed_by", "counted", "netted", "released", "message", "attempts", "next_try", "follows", "cash")
+JSON_COLUMNS = ("lines", "counted", "netted", "cash")
 
 
 def problem(message, retry=False):
@@ -42,8 +42,11 @@ class StallLists:
                     released INTEGER NOT NULL DEFAULT 0, message TEXT,
                     attempts INTEGER NOT NULL DEFAULT 0, next_try REAL NOT NULL DEFAULT 0
                 )""")
-            if "follows" not in {row[1] for row in db.execute("PRAGMA table_info(stall_lists)")}:
+            have = {row[1] for row in db.execute("PRAGMA table_info(stall_lists)")}
+            if "follows" not in have:
                 db.execute("ALTER TABLE stall_lists ADD COLUMN follows TEXT")
+            if "cash" not in have:  # what was counted in the cash box at closing
+                db.execute("ALTER TABLE stall_lists ADD COLUMN cash TEXT NOT NULL DEFAULT '{}'")
 
     # ---- reading ---------------------------------------------------------------------------
 
@@ -135,7 +138,15 @@ class StallLists:
         states = self.sync.statuses([sale["id"] for sale in sales])
         names = self.sync.saved_location_names()
         money = sum(sale["total"] - sum(refund["total"] for refund in sale["returns"]) for sale in sales)
+        takings = {method: 0 for method in zoho.METHODS}
+        for sale in sales:  # money in, less what was handed back, by way of payment
+            for method, amount in zoho.paid_by(sale, sale["total"] - sum(refund["total"] for refund in sale["returns"])).items():
+                takings[method] += amount
+        cash = dict(entry["cash"])
+        if cash:
+            cash["expected"] = cash.get("start", 0) + takings["Cash"]
         return {**{key: entry[key] for key in ("id", "name", "state", "created", "closing", "closed", "message", "counted", "follows")},
+                "takings": takings, "cash": cash, **self.event(entry),
                 "order": entry["order_number"], "location": entry["location"], "locationName": names.get(entry["location"], ""),
                 "lines": self.figures(entry, sales), "bills": len(sales), "amount": money,
                 "invoices": len({states[sale["id"]]["invoice"] for sale in sales if sale["id"] in states and states[sale["id"]]["invoice"]}),
@@ -338,7 +349,41 @@ class StallLists:
 
     # ---- closing -----------------------------------------------------------------------------
 
-    def close(self, list_id, counted, by, tomorrow=None):
+    def chain(self, entry):
+        """Every day of the same stall: the lists that went on from one another, in order."""
+        everything = {other["id"]: other for other in self.all()}
+        first, seen = entry, {entry["id"]}
+        while first["follows"] in everything and first["follows"] not in seen:
+            first = everything[first["follows"]]
+            seen.add(first["id"])
+        days, current = [first], first
+        while True:
+            after = next((other for other in everything.values() if other["follows"] == current["id"]), None)
+            if not after or after["id"] in {day["id"] for day in days}:
+                return days
+            days.append(after)
+            current = after
+
+    def event(self, entry):
+        """A simple stall report over every day of the stall: sales for each day, and which products sold most and least."""
+        days, moved, taken = {}, {}, {}
+        for part in self.chain(entry):
+            sales = self.sales(part["id"])
+            for sale in sales:
+                day = days.setdefault(self.ledger.day(sale["time"]), {"bills": 0, "units": 0, "amount": 0})
+                back = sum(refund["total"] for refund in sale["returns"])
+                returned = sum(line["quantity"] for refund in sale["returns"] for line in refund["items"])
+                day["bills"] += 1
+                day["units"] += sum(line["quantity"] for line in sale["items"]) - returned
+                day["amount"] += sale["total"] - back
+            for row in self.figures(part, sales):
+                taken.setdefault(row["zoho"], row["name"])
+                moved[row["zoho"]] = moved.get(row["zoho"], 0) + row["sold"]
+        ranked = sorted(({"name": taken[item], "sold": sold} for item, sold in moved.items()), key=lambda row: (-row["sold"], row["name"]))
+        return {"days": [{"day": day, **figures} for day, figures in sorted(days.items())],
+                "best": [row for row in ranked if row["sold"] > 0][:3], "slow": ranked[::-1][:3] if len(ranked) > 3 else []}
+
+    def close(self, list_id, counted, by, tomorrow=None, cash=None):
         """Stops selling from the list. The background worker does the rest, so a slow Zoho holds nobody up.
 
         "tomorrow" is the id and name of a list that goes on with what was counted. It can be sold from at once; its
@@ -355,7 +400,8 @@ class StallLists:
                 db.execute("""INSERT INTO stall_lists (id, name, location, lines, state, created, created_by, follows)
                               VALUES (?, ?, ?, ?, 'making', ?, ?, ?)""", (*tomorrow, entry["location"], json.dumps(lines), zoho.now(), by, list_id))
         netted = [refund["id"] for sale in self.sales(list_id) for refund in sale["returns"]]
-        self.save(list_id, state="closing", closing=zoho.now(), closed_by=by, counted=counted, netted=netted, message=None, attempts=0, next_try=0)
+        self.save(list_id, state="closing", closing=zoho.now(), closed_by=by, counted=counted, netted=netted, message=None, attempts=0, next_try=0,
+                  cash=cash or {})
         self.sync.wake.set()
         return entry
 
@@ -506,7 +552,8 @@ class StallLists:
         bills = [self.billed(sale, group["netted"]) for sale in group["sales"]]
         lines, paid = {}, {}
         for bill in bills:
-            paid[bill["payment"]] = paid.get(bill["payment"], 0) + bill["total"]
+            for method, amount in zoho.paid_by(bill, bill["total"]).items():
+                paid[method] = paid.get(method, 0) + amount
             for line in bill["items"]:
                 row = lines.setdefault((line.get("zoho") or line["sku"], line["price"], line.get("location")), {**line, "quantity": 0, "net": 0})
                 row["quantity"] += line["quantity"]

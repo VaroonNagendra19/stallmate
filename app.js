@@ -1,5 +1,5 @@
 import { transaction, testStorage } from './store.js';
-import { addSale, billDiscount, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue, totalItems, listProducts, useStock } from './register.js';
+import { addSale, billDiscount, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue, totalItems, listProducts, useStock , paidBy } from './register.js';
 import { createScanner, testBarcodeReader } from './scanner.js';
 import { labelDecoder, testLabelReader } from './label.js';
 import { stallLists } from './stalls.js';
@@ -126,7 +126,7 @@ function setRole(next) {
   user = next?.role ? next : null;
   role = user?.role;
   clearDashboard();
-  for (const id of ['receipt-dialog', 'return-dialog', 'scanner-dialog', 'label-dialog', 'cashier-password-dialog']) {
+  for (const id of ['receipt-dialog', 'return-dialog', 'scanner-dialog', 'label-dialog', 'cashier-password-dialog', 'held-dialog']) {
     if (byId(id).open) byId(id).close();
   }
   byId('receipt').replaceChildren();
@@ -145,6 +145,7 @@ function setRole(next) {
   cartSources.clear();
   bill.reset();
   byId('confirm-payment').hidden = true;
+  byId('split-fields').hidden = true;
   selectView('checkout');
   if (state) renderCheckout();
 }
@@ -514,6 +515,16 @@ function billFigures() {
     off: valid ? lines.reduce((sum, line) => sum + line.off, 0) : undefined, discount: valid ? new Map(lines.map(line => [line.sku, line.off])) : undefined };
 }
 
+/** With "Split": the cash part as typed and the rest by UPI or card. */
+function splitFigures(total) {
+  if (bill.elements.payment.value !== 'Split' || total === undefined) return { text: '' };
+  const rest = bill.elements.splitRest.value;
+  let cash;
+  try { cash = paise(bill.elements.splitCash.value || '0'); } catch { return { problem: true, text: 'Enter the cash part as an amount.' }; }
+  if (cash <= 0 || cash >= total) return { problem: true, text: 'Enter the cash part: more than ₹0 and less than ' + money(total) + '.' };
+  return { split: { Cash: cash, [rest]: total - cash }, text: money(total - cash) + ' by ' + rest + '.' };
+}
+
 function renderBill() {
   renderCart();
   const { subtotal, limit, lines, off, problem, tooMuch } = billFigures();
@@ -536,7 +547,11 @@ function renderBill() {
   byId('discount-limit').textContent = tooMuch ? 'Cashiers can give a discount of up to ' + limit + '%' + (discountScope === 'item' ? ' on an item.' : '.') : '';
   byId('subtotal').textContent = money(subtotal);
   byId('total').textContent = off === undefined ? '—' : money(subtotal - off);
-  bill.querySelector('[type=submit]').disabled = !cart.size || !!problem || tooMuch;
+  const split = splitFigures(off === undefined ? undefined : subtotal - off);
+  byId('split-rest').textContent = split.text;
+  byId('split-rest').classList.toggle('low', !!split.problem);
+  bill.querySelector('[type=submit]').disabled = !cart.size || !!problem || tooMuch || !!split.problem;
+  byId('hold-bill').disabled = !cart.size;
   const units = [...cart.values()].reduce((sum, quantity) => sum + quantity, 0);
   byId('view-bill').hidden = !units;
   byId('view-bill-count').textContent = units + (units === 1 ? ' item' : ' items');
@@ -707,9 +722,10 @@ function renderStock() {
 
 function entries(cashierFilter = byId('report-cashier').value) {
   return dashboardSales.flatMap(sale => [
-    { ...sale, type: 'Sale', reference: receiptNumber(sale), cashier: cashierOf(sale) },
-    // A return counts against the cashier who made the original sale.
-    ...sale.returns.map(refund => ({ ...refund, total: -refund.total, type: 'Return', reference: receiptNumber(sale), payment: sale.payment, cashier: cashierOf(sale) })),
+    { ...sale, type: 'Sale', reference: receiptNumber(sale), cashier: cashierOf(sale), paid: paidBy(sale) },
+    // A return counts against the cashier who made the original sale, and against the ways it was paid.
+    ...sale.returns.map(refund => ({ ...refund, total: -refund.total, type: 'Return', reference: receiptNumber(sale), payment: sale.payment, cashier: cashierOf(sale),
+      paid: paidBy(sale, refund.total).map(([method, amount]) => [method, -amount]) })),
   ]).filter(entry => date(entry.time) === byId('report-date').value)
     .filter(entry => !cashierFilter || entry.cashier.id === cashierFilter)
     .sort((a, b) => b.time.localeCompare(a.time));
@@ -730,7 +746,7 @@ function renderCashierTotals(all) {
   for (const entry of all) {
     const group = groups.get(entry.cashier.id) ?? { name: entry.cashier.name, count: 0, gross: 0, refunds: 0, Cash: 0, UPI: 0, Card: 0 };
     if (entry.type === 'Sale') { group.count++; group.gross += entry.total; } else group.refunds -= entry.total;
-    group[entry.payment] += entry.total;
+    for (const [method, amount] of entry.paid) group[method] += amount;
     groups.set(entry.cashier.id, group);
   }
   const rows = [...groups.values()].sort((a, b) => (b.gross - b.refunds) - (a.gross - a.refunds));
@@ -755,7 +771,7 @@ function renderSales() {
   renderCashierFilter(all);
   renderCashierTotals(all);
   const daily = entries();
-  const totals = ['Cash', 'UPI', 'Card'].map(method => [method, daily.filter(entry => entry.payment === method).reduce((sum, entry) => sum + entry.total, 0)]);
+  const totals = ['Cash', 'UPI', 'Card'].map(method => [method, daily.flatMap(entry => entry.paid).filter(([way]) => way === method).reduce((sum, [, amount]) => sum + amount, 0)]);
   totals.unshift(['Net sales', totals.reduce((sum, [, value]) => sum + value, 0)]);
   byId('summary').replaceChildren(...totals.map(([label, value]) => {
     const card = element('div');
@@ -767,7 +783,7 @@ function renderSales() {
     const zohoText = entry.type === 'Sale' ? zohoLabel(entry) : '';
     const label = element('div');
     const time = new Date(entry.time).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
-    label.append(element('strong', entry.type + ' · ' + entry.payment + ' · ' + entry.cashier.name), element('small', time + (entry.customer ? ' · ' + customerText(entry) : '') + (zohoText ? ' · ' + zohoText : '')), element('small', entry.reference, 'reference'));
+    label.append(element('strong', entry.type + ' · ' + payText(entry) + ' · ' + entry.cashier.name), element('small', time + (entry.customer ? ' · ' + customerText(entry) : '') + (zohoText ? ' · ' + zohoText : '')), element('small', entry.reference, 'reference'));
     if (entry.type === 'Sale' && entry.uploadedBy) label.append(element('small', 'Uploaded by ' + entry.uploadedBy));
     if (entry.type === 'Sale' && entry.flags) label.append(element('small', 'Check: ' + entry.flags.join('. ') + '.', 'low'));
     row.append(label, element('span', money(entry.total), entry.total < 0 ? 'amount low' : 'amount'));
@@ -775,6 +791,16 @@ function renderSales() {
     return row;
   }));
   if (!daily.length) byId('history').append(element('p', 'No transactions on this date.'));
+}
+
+/** "Cash", or "Split (Cash ₹100.00, UPI ₹250.00)" for a dashboard row. */
+function payText(entry) {
+  return entry.paid.length > 1 ? 'Split (' + entry.paid.map(([method, amount]) => method + ' ' + money(Math.abs(amount))).join(', ') + ')' : entry.payment;
+}
+/** "Cash", or "Cash ₹100.00 + UPI ₹250.00". */
+function paidText(sale) {
+  const paid = paidBy(sale);
+  return paid.length > 1 ? paid.map(([method, amount]) => method + ' ' + money(amount)).join(' + ') : sale.payment;
 }
 
 function customerText(sale) {
@@ -796,7 +822,9 @@ function receipt(sale, allowReturn = false) {
   }
   panel.append(lines);
   if (sale.discount) panel.append(line(sale.items.some(item => item.discount) ? 'Total discount' : 'Discount', -sale.discount));
-  panel.append(line('Paid by ' + sale.payment, sale.total, 'paid'), element('p', 'Served by ' + cashierOf(sale).name));
+  panel.append(line(sale.split ? 'Total paid' : 'Paid by ' + sale.payment, sale.total, 'paid'));
+  if (sale.split) for (const [method, amount] of paidBy(sale)) panel.append(line(method, amount, 'own-discount'));
+  panel.append( element('p', 'Served by ' + cashierOf(sale).name));
   if (sale.customer) panel.append(element('p', 'Customer: ' + customerText(sale)));
   if (sale.returns.length) panel.append(line('Refunded', sale.returns.reduce((sum, refund) => sum + refund.total, 0)));
   if (sale.office) {
@@ -866,6 +894,7 @@ async function refresh() {
   renderSellFrom();
   renderStock();
   renderRefused();
+  renderHeld();
   renderConnection();
 }
 function renderSellFrom() {
@@ -909,7 +938,7 @@ function renderRefused() {
   byId('refused-list').replaceChildren(...refused.map(sale => {
     const row = element('article', undefined, 'row');
     const label = element('div');
-    label.append(element('strong', money(sale.total) + ' · ' + sale.payment + ' · ' + new Date(sale.time).toLocaleString('en-IN')),
+    label.append(element('strong', money(sale.total) + ' · ' + paidText(sale) + ' · ' + new Date(sale.time).toLocaleString('en-IN')),
       element('small', sale.items.map(item => item.quantity + ' × ' + item.name).join(', ')), element('small', receiptNumber(sale), 'reference'), element('small', sale.refused, 'low'));
     const controls = element('div', undefined, 'controls');
     controls.append(button('Try again', async () => {
@@ -1107,6 +1136,8 @@ byId('scan-label').addEventListener('click', () => run(async () => {
   await scanLabel();
 }));
 bill.elements.discount.addEventListener('input', renderCheckout);
+bill.elements.splitCash.addEventListener('input', () => renderBill());
+bill.elements.splitCash.addEventListener('focus', event => event.currentTarget.select());
 // Tapping the box selects the 0, so typing replaces it.
 bill.elements.discount.addEventListener('focus', event => event.currentTarget.select());
 for (const choice of byId('discount-unit').children) {
@@ -1129,9 +1160,12 @@ bill.addEventListener('keydown', event => {
   event.target.blur();
 });
 bill.addEventListener('change', event => {
+  if (event.target.name === 'splitRest') return renderBill();
   if (event.target.name !== 'payment') return;
   byId('confirm-payment').hidden = bill.elements.payment.value === 'Cash';
+  byId('split-fields').hidden = bill.elements.payment.value !== 'Split';
   bill.elements.confirmed.checked = false;
+  renderBill();
 });
 bill.addEventListener('submit', event => {
   event.preventDefault();
@@ -1147,6 +1181,11 @@ bill.addEventListener('submit', event => {
       const confirmed = bill.elements.confirmed.checked;
       const customer = customerDetails({ name: bill.elements.customerName.value, phone: bill.elements.customerPhone.value });
       if (customer) key.customer = customer;
+      if (payment === 'Split') {
+        const { split } = splitFigures(billFigures().subtotal - billFigures().off);
+        if (!split) throw new Error('Enter the cash part of the payment.');
+        key.split = split;
+      }
       let sale;
       // Online, the server checks the stock first, because another device may have sold the last one.
       const check = zohoMode && navigator.onLine;
@@ -1162,15 +1201,7 @@ bill.addEventListener('submit', event => {
         if (check) sale.checking = Date.now();
       });
       if (check) await checkSale(sale);
-      cart.clear();
-      cartSources.clear();
-      itemDiscounts.clear();
-      discountScope = 'bill';
-      byId('search').value = '';
-      searchZoho();
-      bill.reset();
-          byId('confirm-payment').hidden = true;
-      renderCheckout();
+      clearBill();
       receipt(sale);
       void syncRegister();
     } finally {
@@ -1178,6 +1209,93 @@ bill.addEventListener('submit', event => {
     }
   });
 });
+/** Empties the bill for the next customer. */
+function clearBill() {
+  cart.clear();
+  cartSources.clear();
+  itemDiscounts.clear();
+  discountScope = 'bill';
+  byId('search').value = '';
+  searchZoho();
+  bill.reset();
+  byId('confirm-payment').hidden = true;
+  byId('split-fields').hidden = true;
+  renderCheckout();
+}
+
+// ---- Bills on hold: a customer who is still deciding waits while the next one is served ----
+async function holdBill(quiet) {
+  if (!cart.size) return;
+  const { subtotal, off } = billFigures();
+  const held = {
+    id: crypto.randomUUID(), time: Date.now(), by: user?.name ?? '', list: state.list, office: !!state.office,
+    cart: [...cart], sources: [...cartSources].map(([sku, product]) => [sku, { ...product }]), discounts: [...itemDiscounts].map(([sku, own]) => [sku, { ...own }]),
+    scope: discountScope, unit: discountUnit, discount: bill.elements.discount.value, total: off === undefined ? subtotal : subtotal - off,
+    name: bill.elements.customerName.value, phone: bill.elements.customerPhone.value,
+  };
+  await update(data => { (data.held ??= []).unshift(held); });
+  clearBill();
+  await refresh();
+  if (!quiet) byId('notice').textContent = 'Bill on hold. Tap Bills on hold to bring it back.';
+}
+byId('hold-bill').addEventListener('click', () => run(() => holdBill()));
+function renderHeld() {
+  const held = state.held ?? [];
+  byId('held-bills').hidden = !held.length;
+  byId('held-bills').textContent = (held.length === 1 ? '1 bill' : held.length + ' bills') + ' on hold ›';
+  byId('held-list').replaceChildren(...held.map(entry => {
+    const row = element('article', undefined, 'row');
+    const label = element('div');
+    const units = entry.cart.reduce((sum, [, quantity]) => sum + quantity, 0);
+    label.append(element('strong', (entry.name || 'Customer') + ' · ' + money(entry.total)),
+      element('small', (units === 1 ? '1 item' : units + ' items') + ' · held at ' + clock(entry.time) + (entry.by ? ' by ' + entry.by : '')));
+    const controls = element('div', undefined, 'controls');
+    controls.append(button('Bring back', () => resumeBill(entry.id)), button('Delete', async () => {
+      if (!confirm('Delete this bill on hold? Nothing was sold.')) return;
+      await update(data => { data.held = (data.held ?? []).filter(item => item.id !== entry.id); });
+      await refresh();
+      if (!state.held?.length) byId('held-dialog').close();
+    }));
+    row.append(label, controls);
+    return row;
+  }));
+}
+byId('held-bills').addEventListener('click', () => byId('held-dialog').showModal());
+async function resumeBill(id) {
+  const entry = state.held?.find(item => item.id === id);
+  if (!entry) return;
+  // The bill on the screen waits in its place.
+  if (cart.size) await holdBill(true);
+  await update(data => {
+    data.held = (data.held ?? []).filter(item => item.id !== id);
+    if (data.zoho) {
+      data.office = entry.office;
+      useStock(data, entry.list);
+    }
+  });
+  await refresh();
+  let dropped = 0;
+  for (const [sku, product] of entry.sources) cartSources.set(sku, product);
+  for (const [sku, quantity] of entry.cart) {
+    const item = billItem(sku);
+    // Stock may have been sold meanwhile: keep what is still there.
+    const units = Math.min(quantity, item?.stock ?? 0);
+    if (units) cart.set(sku, units);
+    if (units < quantity) dropped++;
+  }
+  for (const [sku, own] of entry.discounts) if (cart.has(sku)) itemDiscounts.set(sku, own);
+  discountScope = entry.scope;
+  discountUnit = entry.unit;
+  bill.elements.discount.value = entry.discount;
+  bill.elements.customerName.value = entry.name;
+  bill.elements.customerPhone.value = entry.phone;
+  byId('held-dialog').close();
+  selectView('checkout');
+  renderSellFrom();
+  renderCheckout();
+  byId('notice').textContent = dropped ? 'Bill brought back. Some products were sold meanwhile, so check the quantities.' : 'Bill brought back.';
+}
+
 async function checkSale(sale) {
   const forget = data => { data.pending = data.pending.filter(item => item.id !== sale.id); };
   try {
@@ -1273,7 +1391,7 @@ byId('refresh-sales').addEventListener('click', () => run(loadDashboard));
 byId('export').addEventListener('click', () => run(() => {
   if (role !== 'admin' || byId('export').disabled) return;
   const rows = [['Date and time (UTC)', 'Transaction', 'Receipt', 'Type', 'Payment', 'Cashier', 'Amount INR', 'Customer name', 'Customer phone', 'Customer email']];
-  for (const entry of entries()) rows.push([entry.time, entry.id, entry.reference, entry.type, entry.payment, entry.cashier.name, (entry.total / 100).toFixed(2),
+  for (const entry of entries()) rows.push([entry.time, entry.id, entry.reference, entry.type, payText(entry), entry.cashier.name, (entry.total / 100).toFixed(2),
     typed(entry.customer?.name), typed(entry.customer?.phone), typed(entry.customer?.email)]);
   downloadCsv(rows, 'TSLC-sales-' + byId('report-date').value, byId('report-cashier'));
 }));
@@ -1843,7 +1961,46 @@ byId('transfer-form').addEventListener('submit', event => {
   });
 });
 
-const stalls = stallLists({ byId, element, button, run, money, clock, selectView, scanLabels: scanLabelsFor, isAdmin: () => role === 'admin', api: async (...call) => {
+/**
+ * Prints the stock taken to a stall, with empty columns to fill in by hand. Works offline: it needs only what is saved.
+ * "rows" are { name, sku, price, taken, left }.
+ */
+function printList({ name, order, place, rows }) {
+  const area = byId('print-area');
+  const head = element('tr');
+  head.append(...['Product', 'SKU', 'Price', 'Taken', 'Sold', 'Left', 'Counted'].map((text, index) => {
+    const cell = element('th', text);
+    if (index >= 2 && index <= 5) cell.className = 'n';
+    return cell;
+  }));
+  const body = rows.map(row => {
+    const line = element('tr');
+    for (const [value, kind] of [[row.name], [row.sku], [money(row.price), 'n'], [row.taken, 'n'], [row.taken - row.left, 'n'], [row.left, 'n'], ['', 'blank']]) {
+      const cell = element('td', String(value));
+      if (kind) cell.className = kind;
+      line.append(cell);
+    }
+    return line;
+  });
+  const total = element('tr');
+  for (const [value, kind] of [['Total'], [''], [''], [rows.reduce((sum, row) => sum + row.taken, 0), 'n'], [rows.reduce((sum, row) => sum + row.taken - row.left, 0), 'n'], [rows.reduce((sum, row) => sum + row.left, 0), 'n'], ['', 'blank']]) {
+    const cell = element('th', String(value));
+    if (kind) cell.className = kind;
+    total.append(cell);
+  }
+  const table = element('table');
+  const thead = element('thead');
+  thead.append(head);
+  const tbody = element('tbody');
+  tbody.append(...body, total);
+  table.append(thead, tbody);
+  area.replaceChildren(element('h1', 'Stall list: ' + name), element('p', [order && 'Sales Order ' + order, place && 'stock from ' + place, 'printed ' + clock(Date.now())].filter(Boolean).join(' · ')), table);
+  document.body.classList.add('printing-list');
+  window.print();
+  document.body.classList.remove('printing-list');
+}
+
+const stalls = stallLists({ byId, element, button, run, money, clock, selectView, scanLabels: scanLabelsFor, printList, isAdmin: () => role === 'admin', api: async (...call) => {
   try {
     return await api(...call);
   } catch (error) {
@@ -1932,6 +2089,9 @@ async function checkOffline() {
       : products.length + ' products saved' + (savedAt ? ' at ' + clock(savedAt) : '') + '. GST is already in the prices.'),
     check('Stall stock', inStock > 0, inStock ? inStock + ' products can be sold.' + read
       : 'No product has stock at the stall, so nothing can be billed. Add stock at the stall location in Zoho.' + read),
+    ...(zohoMode ? [check('Stall lists', true, state.lists?.length
+      ? state.lists.map(list => list.name + ': ' + list.products.length + (list.products.length === 1 ? ' product' : ' products')).join('; ') + ', saved' + (savedAt ? ' at ' + clock(savedAt) : '') + '.'
+      : 'No stall list is open, so sales use the stall location stock. Make a list under Stall lists first if you are going to a stall.')] : []),
     check('Discount limit', Number.isInteger(maxDiscount), !Number.isInteger(maxDiscount) ? 'Not downloaded yet.' : maxDiscount === 100 ? 'No limit is set for cashiers.' : 'Cashiers can give up to ' + maxDiscount + '%.'),
     check('StallMate app', app, app ? 'Opens without internet.' : 'Not saved on this device yet.'),
     check('Barcode scanner', barcode && !!tested.barcode, barcode && tested.barcode ? 'Read a test barcode on this device.' : 'Not downloaded and tested yet.'),
@@ -1945,7 +2105,28 @@ async function checkOffline() {
   renderConnection();
   return checks;
 }
+function renderOfflineLists() {
+  const lists = zohoMode ? state.lists ?? [] : [];
+  byId('offline-lists').hidden = !lists.length;
+  byId('offline-list-rows').replaceChildren(...lists.map(list => {
+    const row = element('article', undefined, 'row');
+    const label = element('div');
+    const units = list.products.reduce((sum, product) => sum + product.stock, 0);
+    label.append(element('strong', list.name), element('small', [list.order && 'Sales Order ' + list.order, list.locationName && 'stock from ' + list.locationName,
+      list.products.length + (list.products.length === 1 ? ' product, ' : ' products, ') + units + (units === 1 ? ' unit left' : ' units left')].filter(Boolean).join(' · ')));
+    const controls = element('div', undefined, 'controls');
+    controls.append(button('Download again', async () => {
+      if (!await syncRegister()) throw new Error('No internet, or the server did not answer. The list saved earlier still works.');
+      await checkOffline();
+      byId('notice').textContent = 'Stall list downloaded at ' + clock(Date.now()) + '.';
+    }), button('Print list', () => printList({ name: list.name, order: list.order, place: list.locationName,
+      rows: list.products.map(product => ({ name: product.name, sku: product.sku, price: product.price, taken: product.taken ?? product.stock, left: product.stock })) })));
+    row.append(label, controls);
+    return row;
+  }));
+}
 function renderOffline() {
+  renderOfflineLists();
   const missing = readiness.filter(check => !check.ok);
   byId('offline-state').textContent = preparing ? byId('offline-state').textContent
     : missing.length ? 'Not ready: ' + missing.map(check => check.name.toLowerCase()).join(', ') + '.' : 'Ready. You can bill on this device without internet.';

@@ -445,6 +445,60 @@ class DayInvoiceTest(StallListTest):
         self.sync.post_pending()
         self.assertEqual((len(self.fake.invoices), self.stock(PEPPERMINT, CHENNAI), self.stock(PEPPERMINT, STALL)), (1, 99, 12))
 
+    def test_a_split_payment_is_paid_both_ways_in_zoho(self):
+        stall = self.make({PEPPERMINT: 10})
+        bad = {"Cash": 10000, "UPI": 10000}
+        self.assertEqual(self.sell(stall, [(PEP, 2)], payment="Split", split=bad)[1]["error"], "The two amounts must add up to the total.")
+        self.assertEqual(self.sell(stall, [(PEP, 2)], payment="Split", split={"Cash": 70000})[0], 400)
+        self.assertEqual(self.sell(stall, [(PEP, 2)], payment="Split", split={"Cash": 20000, "UPI": 50000})[0], 200)
+        self.sell(stall, [(PEP, 1)], payment="Card")
+        self.close(stall)
+        invoice, = self.fake.invoices.values()
+        self.assertEqual((invoice["total"], invoice["status"]), (1050.0, "paid"))
+        self.assertEqual(sorted((p["payment_mode"], p["amount"]) for p in self.fake.payments), [("Bank Transfer", 500.0), ("Cash", 200.0), ("Credit Card", 350.0)])
+        self.assertEqual(self.report(stall)["takings"], {"Cash": 20000, "UPI": 50000, "Card": 35000})
+
+    def test_an_office_sale_paid_two_ways_gets_two_payments_once(self):
+        sale = self.plain([(PEP, 2)], payment="Split", split={"UPI": 30000, "Card": 40000}, office=True)
+        self.fake.fail_next_payment = True
+        self.sync.post_pending()
+        self.sync.retry(sale)
+        self.sync.post_pending()
+        invoice, = self.fake.invoices.values()
+        self.assertEqual(invoice["status"], "paid")
+        self.assertIn("UPI ₹300.00 and Card ₹400.00", invoice["notes"])
+        self.assertEqual(sorted((p["payment_mode"], p["amount"]) for p in self.fake.payments), [("Bank Transfer", 300.0), ("Credit Card", 400.0)])
+
+    def test_the_cash_count_shows_the_admin_any_gap(self):
+        stall = self.make({PEPPERMINT: 10})
+        self.sell(stall, [(PEP, 2)])                                        # ₹700 cash
+        self.sell(stall, [(PEP, 1)], payment="Split", split={"Cash": 5000, "UPI": 30000})
+        kept = self.sell(stall, [(PEP, 1)])[2]
+        self.give_back(kept, {"PEP10": 1})                                  # ₹350 handed back
+        self.assertEqual(self.act("close", cookie=self.cashier, id=stall, counted={}, cash={"counted": "lots"})[0], 400)
+        self.assertEqual(self.act("close", cookie=self.cashier, id=stall, counted={}, cash={"start": 100000, "counted": 170000}), (200, {}))
+        cash = self.report(stall)["cash"]
+        self.assertEqual(cash, {"start": 100000, "counted": 170000, "expected": 175000})  # ₹50 short
+        seen = next(entry for entry in self.request("GET", "/api/stalls", self.cashier)[1]["lists"] if entry["id"] == stall)
+        self.assertEqual((seen["cash"], "takings" in seen), ({"start": 100000, "counted": 170000}, False))
+
+    def test_the_stall_report_covers_every_day(self):
+        first = self.make({PEPPERMINT: 10, LAVENDER: 4})
+        self.sell(first, [(PEP, 3)])
+        self.sell(first, [(PEP, 1), (LAV, 1)])
+        second = self.go_on(first, {PEPPERMINT: 6, LAVENDER: 3})
+        self.sync.post_pending()
+        with self.ledger.connect() as db:  # as if the first day's sales were yesterday
+            for sale_id, payload in db.execute("SELECT id, payload FROM sales").fetchall():
+                db.execute("UPDATE sales SET payload=?, day=? WHERE id=?", (payload.replace(datetime.now(timezone.utc).date().isoformat(), "2026-12-31"), "2026-12-31", sale_id))
+        self.sell(second, [(LAV, 2)])
+        report = self.report(second)
+        self.assertEqual([(d["bills"], d["units"]) for d in report["days"]], [(2, 5), (1, 2)])
+        self.assertEqual(report["best"][0], {"name": "Peppermint Oil 10ml", "sold": 4})
+        self.assertEqual(self.report(first)["days"], report["days"])
+        seen = next(entry for entry in self.request("GET", "/api/stalls", self.cashier)[1]["lists"] if entry["id"] == second)
+        self.assertNotIn("amount", seen["days"][0])
+
     def test_the_admin_chooses_how_sales_are_invoiced(self):
         self.assertEqual(self.request("POST", "/api/settings", self.cashier, {"invoicePer": "bill"})[0], 403)
         self.assertEqual(self.request("POST", "/api/settings", self.admin, {"invoicePer": "bill"})[0], 200)

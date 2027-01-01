@@ -148,6 +148,14 @@ on each device. When Zoho is connected:
   invoice per day of sales with a payment for each payment method. Sales without a list are invoiced after midnight or with
   **Invoice them now**. Under **Settings > Zoho invoices** the admin can choose an invoice for each bill instead. Customer
   names and numbers stay in StallMate and never show on a shared invoice. Returns given before the invoice are left out of it.
+- **Split** payment takes part of a bill in cash and the rest by UPI or card; Zoho gets a payment for each.
+- **Hold bill** parks a bill on the device while the next customer is served; **Bills on hold** brings it back.
+  Stock is taken off only when the bill is recorded.
+- When a stall is closed, the cashier can enter the change they started with and the cash in the box. The admin sees
+  what the box should hold and any gap; the cashier does not. Each stall page has a simple report over all its days:
+  sales by day, best sellers and slowest products.
+- **Prepare for offline** lists the stall lists saved on the device, with **Download again** and **Print list**. The
+  printed list (or a PDF saved from the print window) has empty columns for counting by hand.
 - **Office sale** is for customers who come to the office. It sells what is not on a stall list and makes an invoice for that
   customer at once; the invoice number shows on the receipt.
 - **Stall lists** hold the stock taken to one stall as a **Sales Order** under the stall customer, from any Zoho location.

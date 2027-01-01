@@ -84,7 +84,7 @@ def normalized_sale(body):
     sale_id, device = uuid(body["id"]), uuid(body["device"])
     timestamp = datetime.fromisoformat(body["time"])
     require(timestamp.tzinfo is not None)
-    require(body["payment"] in ("Cash", "UPI", "Card"))
+    require(body["payment"] in (*zoho.METHODS, "Split"))
     require(isinstance(body["items"], list) and 0 < len(body["items"]) <= 500)
     items = []
     seen = set()
@@ -124,6 +124,12 @@ def normalized_sale(body):
         "payment": body["payment"], "items": items, "subtotal": subtotal, "discount": discount,
         "total": subtotal - discount, "returns": [],
     }
+    if body["payment"] == "Split":  # part in one way, the rest in another
+        split = body.get("split")
+        require(isinstance(split, dict) and len(split) == 2 and set(split) <= set(zoho.METHODS), "Choose two ways of payment.")
+        require(all(integer(amount, sale["total"]) and amount > 0 for amount in split.values()), "Enter an amount for both ways of payment.")
+        require(sum(split.values()) == sale["total"], "The two amounts must add up to the total.")
+        sale["split"] = {method: split[method] for method in zoho.METHODS if method in split}
     if body.get("list"):  # sold from the stock of a stall list
         sale["list"] = uuid(body["list"])
     elif body.get("office") is True:  # a customer at the office: invoiced at once, never with the day's other sales
@@ -801,7 +807,12 @@ class Handler(BaseHTTPRequestHandler):
         if user["role"] != "admin":
             money = {}
             for entry in lists:  # takings are for the admin
+                # Takings are for the admin. The cashier counts the cash box without knowing what it should hold.
                 entry.pop("amount")
+                entry.pop("takings")
+                entry["cash"].pop("expected", None)
+                for day in entry["days"]:
+                    day.pop("amount")
         self.reply({
             "stall": stall, "locations": [{"id": key, "name": name} for key, name in names.items()] or [{"id": stall, "name": "Stall"}],
             "items": [{key: item[key] for key in ("zoho", "name", "sku", "price", "locations")} for item in sync.catalog(everything=True)],
@@ -853,12 +864,17 @@ class Handler(BaseHTTPRequestHandler):
                 with self.server.selling:
                     sync.lists.change(list_id, wanted, only_more=user["role"] != "admin")
             elif action == "close":
-                counted, tomorrow = quantities("counted", 0), None
+                counted, tomorrow, cash = quantities("counted", 0), None, {}
+                require(isinstance(body.get("cash", {}), dict), "Enter the cash as an amount.")
+                for key in ("start", "counted"):  # rupees in the cash box, in paise; both are optional
+                    if body.get("cash", {}).get(key) is not None:
+                        require(integer(body["cash"][key], 100_000_000_00), "Enter the cash as an amount.")
+                        cash[key] = body["cash"][key]
                 if body.get("tomorrow"):
                     tomorrow = (uuid(body["tomorrow"]), name())
                     require(not sync.lists.get(tomorrow[0]), "That list exists already.")
                 with self.server.selling:
-                    sync.lists.close(list_id, counted, user["name"], tomorrow)
+                    sync.lists.close(list_id, counted, user["name"], tomorrow, cash)
             elif action == "retry":
                 sync.lists.retry(list_id)
             else:

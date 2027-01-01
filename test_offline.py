@@ -70,7 +70,8 @@ class OfflineTest(test_browser.BrowserCase):
         page.wait_for_selector("#chip-offline:has-text('Prepare for offline')")
         self.prepare(page)
         self.assertEqual(set(self.rows(page).values()), {"good"}, self.rows(page))
-        self.assertEqual(len(self.rows(page)), 8)
+        self.assertEqual(len(self.rows(page)), 9)
+        self.assertIn("No stall list is open", page.inner_text("#offline-checks"))
         self.assertIn("Ready", page.inner_text("#offline-state"))
 
         context.set_offline(True)
