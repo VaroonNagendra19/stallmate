@@ -16,6 +16,8 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import stalls
+
 INDIA = timezone(timedelta(hours=5, minutes=30))
 INDIA_ACCOUNTS = "https://accounts.zoho.in"
 INDIA_API = "https://www.zohoapis.in"
@@ -294,6 +296,7 @@ class ZohoSync:
             db.execute("INSERT OR IGNORE INTO meta VALUES ('zoho_since', ?)", (now(),))
             # A pause lasts until the admin resumes it, even if the POS is restarted.
             self.client.paused = db.execute("SELECT 1 FROM meta WHERE key='zoho_paused'").fetchone() is not None
+        self.lists = stalls.StallLists(self)
 
     @property
     def can_transfer(self):
@@ -384,7 +387,8 @@ class ZohoSync:
     def uncounted(self):
         """Stall-POS sales Zoho has not counted yet, by (item id or SKU, location) -> [(posted, quantity)]."""
         stall = str(self.config["location_id"])
-        result = {}
+        # Stock on a stall list was reserved when the list was made; its sales take nothing more.
+        result = self.lists.reserved()
         with self.ledger.connect() as db:
             since, = db.execute("SELECT value FROM meta WHERE key='zoho_since'").fetchone()
             # Sales sent before the oldest stock reading are in every reading, so they need not be opened.
@@ -393,6 +397,7 @@ class ZohoSync:
             rows = db.execute("""
                 SELECT s.payload, z.posted FROM sales s LEFT JOIN zoho_sales z ON z.sale_id = s.id
                 WHERE COALESCE(z.state, 'pending') != 'skipped' AND (z.posted IS NULL OR z.posted > ?) AND s.day >= ?
+                    AND s.id NOT IN (SELECT sale_id FROM stall_sales WHERE late=0)
             """, (oldest, first_day)).fetchall()
         for payload, posted in rows:
             sale = json.loads(payload)
@@ -677,7 +682,8 @@ class ZohoSync:
             since, = db.execute("SELECT value FROM meta WHERE key='zoho_since'").fetchone()
             rows = db.execute("""
                 SELECT s.payload FROM sales s LEFT JOIN zoho_sales z ON z.sale_id = s.id
-                WHERE z.state IS NULL OR (z.state NOT IN ('paid', 'skipped', 'review') AND z.next_try <= ?)
+                WHERE (z.state IS NULL OR (z.state NOT IN ('paid', 'skipped', 'review') AND z.next_try <= ?))
+                    AND s.id NOT IN (SELECT sale_id FROM stall_sales WHERE late=0)
             """, (time.time(),)).fetchall()
         sales = [json.loads(row[0]) for row in rows]
         return [sale for sale in sales if sale["time"] >= since]
@@ -696,20 +702,20 @@ class ZohoSync:
         with self.ledger.connect() as db:
             return {sku.lower(): item_id for item_id, sku in db.execute("SELECT item_id, sku FROM zoho_items")}
 
-    def post_sale(self, sale):
-        """Create, send and pay the invoice. Each step checks Zoho first, so a retry never duplicates."""
-        state = self.record(sale["id"])
-        reference = "TSLC-" + sale["id"].upper()
-        day = datetime.fromisoformat(sale["time"]).astimezone(INDIA).date().isoformat()
-        if not state["invoice_id"]:
+    def make_invoice(self, reference, day, items, links, notes, invoice_id=None):
+        """Creates and sends the invoice with this reference, unless Zoho already has it. Returns it as Zoho has it now.
+
+        "links" gives the line of the stall's Sales Order that each product comes from.
+        """
+        if not invoice_id:
             found = self.client.call("GET", "/invoices", {"reference_number": reference}).get("invoices", [])
             found = [entry for entry in found if entry.get("reference_number") == reference]
             if found:
-                invoice = found[0]
+                invoice_id = found[0]["invoice_id"]
             else:
                 known = self.item_ids()
                 lines = []
-                for line in sale["items"]:
+                for line in items:
                     item_id = line.get("zoho") or known.get(line["sku"].lower())
                     if not item_id:
                         raise ZohoError(f"SKU {line['sku']} is not in Zoho. Refresh the stall stock, then retry.", retry=False)
@@ -718,38 +724,51 @@ class ZohoSync:
                              "location_id": line.get("location") or self.config["location_id"]}
                     if gross != line["net"]:
                         entry["discount"] = str(rupees(gross - line["net"]))
+                    if links.get(item_id):
+                        entry["salesorder_item_id"] = links[item_id]
                     lines.append(entry)
-                cashier = sale.get("cashier", {}).get("name", "Unassigned")
-                customer = ", ".join(sale.get("customer", {}).values())
                 body = {
                     "customer_id": self.config["customer_id"], "date": day, "reference_number": reference,
-                    "is_inclusive_tax": True, "discount_type": "item_level", "line_items": lines,
-                    "notes": f"Stall sale. Paid by {sale['payment']}. Cashier: {cashier}." + (f" Customer: {customer}" if customer else ""),
+                    "is_inclusive_tax": True, "discount_type": "item_level", "line_items": lines, "notes": notes,
                 }
                 for key in ("place_of_supply", "template_id"):
                     if self.config.get(key):
                         body[key] = self.config[key]
-                invoice = self.client.call("POST", "/invoices", body=body)["invoice"]
+                invoice_id = self.client.call("POST", "/invoices", body=body)["invoice"]["invoice_id"]
+        invoice = self.client.call("GET", f"/invoices/{invoice_id}")["invoice"]
+        if invoice.get("status") == "draft":
+            self.client.call("POST", f"/invoices/{invoice_id}/status/sent")
+        return invoice
+
+    def pay_invoice(self, invoice_id, method, amount, day, reference):
+        body = {
+            "customer_id": self.config["customer_id"], "payment_mode": self.config["payment_modes"].get(method, method),
+            "amount": rupees(amount), "date": day, "reference_number": reference,
+            "invoices": [{"invoice_id": invoice_id, "amount_applied": rupees(amount)}],
+        }
+        account = self.config["payment_accounts"].get(method)
+        if account:
+            body["account_id"] = account
+        return str(self.client.call("POST", "/customerpayments", body=body)["payment"]["payment_id"])
+
+    def post_sale(self, sale, links=None):
+        """Create, send and pay the invoice. Each step checks Zoho first, so a retry never duplicates."""
+        state = self.record(sale["id"])
+        reference = "TSLC-" + sale["id"].upper()
+        day = datetime.fromisoformat(sale["time"]).astimezone(INDIA).date().isoformat()
+        cashier = sale.get("cashier", {}).get("name", "Unassigned")
+        customer = ", ".join(sale.get("customer", {}).values())
+        notes = f"Stall sale. Paid by {sale['payment']}. Cashier: {cashier}." + (f" Customer: {customer}" if customer else "")
+        invoice = self.make_invoice(reference, day, sale["items"], links or {}, notes, state["invoice_id"])
+        if not state["invoice_id"]:
             state = self.record(sale["id"], state="invoiced", invoice_id=str(invoice["invoice_id"]),
                                 invoice_number=invoice.get("invoice_number"), invoice_total=paise(invoice.get("total")),
                                 posted=now())
-        invoice = self.client.call("GET", f"/invoices/{state['invoice_id']}")["invoice"]
-        if invoice.get("status") == "draft":
-            self.client.call("POST", f"/invoices/{state['invoice_id']}/status/sent")
         balance = paise(invoice.get("balance"))
         total = paise(invoice.get("total"))
         if balance > 0 and not state["payment_id"]:
-            amount = min(balance, sale["total"])
-            body = {
-                "customer_id": self.config["customer_id"], "payment_mode": self.config["payment_modes"].get(sale["payment"], sale["payment"]),
-                "amount": rupees(amount), "date": day, "reference_number": reference,
-                "invoices": [{"invoice_id": state["invoice_id"], "amount_applied": rupees(amount)}],
-            }
-            account = self.config["payment_accounts"].get(sale["payment"])
-            if account:
-                body["account_id"] = account
-            payment = self.client.call("POST", "/customerpayments", body=body)["payment"]
-            self.record(sale["id"], payment_id=str(payment["payment_id"]))
+            payment = self.pay_invoice(state["invoice_id"], sale["payment"], min(balance, sale["total"]), day, reference)
+            self.record(sale["id"], payment_id=payment)
         if total != sale["total"]:
             # Usually GST rounding or an item price set without GST in Zoho. Someone should look.
             self.record(sale["id"], state="review", invoice_total=total, message=(
@@ -760,26 +779,31 @@ class ZohoSync:
 
     def post_pending(self):
         for sale in self.queue():
-            if self.stop.is_set():
+            if self.stop.is_set() or not self.try_sale(sale):
                 return
-            try:
-                self.post_sale(sale)
-                self.hurry_retries()
-            except ZohoPausedError:
-                return  # sales stay as they are and carry on after resuming
-            except ZohoLimitError as error:
-                # Not the sale's fault: keep it waiting without using up its attempts.
-                self.record(sale["id"], state="retrying", message=str(error), next_try=error.until)
-            except ZohoError as error:
-                attempts = self.record(sale["id"])["attempts"] + 1
-                # An outage ends by itself, so keep trying; only a refusal by Zoho needs a person.
-                self.record(sale["id"], state="retrying" if error.retry else "error", message=str(error), attempts=attempts,
-                            next_try=time.time() + min(60 * 2 ** min(attempts, 10), RETRY_LIMIT) if error.retry else float("inf"))
-                if error.unreachable:
-                    self.outage = True
-                    return
-            except (KeyError, ValueError, TypeError) as error:
-                self.record(sale["id"], state="error", message=f"Unexpected Zoho reply ({error}).", next_try=float("inf"))
+        self.lists.work()
+
+    def try_sale(self, sale, links=None):
+        """Sends one sale. Returns False when there is no point in trying the next one now."""
+        try:
+            self.post_sale(sale, links)
+            self.hurry_retries()
+        except ZohoPausedError:
+            return False  # sales stay as they are and carry on after resuming
+        except ZohoLimitError as error:
+            # Not the sale's fault: keep it waiting without using up its attempts.
+            self.record(sale["id"], state="retrying", message=str(error), next_try=error.until)
+        except ZohoError as error:
+            attempts = self.record(sale["id"])["attempts"] + 1
+            # An outage ends by itself, so keep trying; only a refusal by Zoho needs a person.
+            self.record(sale["id"], state="retrying" if error.retry else "error", message=str(error), attempts=attempts,
+                        next_try=time.time() + min(60 * 2 ** min(attempts, 10), RETRY_LIMIT) if error.retry else float("inf"))
+            if error.unreachable:
+                self.outage = True
+                return False
+        except (KeyError, ValueError, TypeError) as error:
+            self.record(sale["id"], state="error", message=f"Unexpected Zoho reply ({error}).", next_try=float("inf"))
+        return True
 
     def hurry_retries(self):
         """Zoho answers again: send what waited during the outage now, not at its next turn."""

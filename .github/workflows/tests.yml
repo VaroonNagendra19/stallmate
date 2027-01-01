@@ -20,4 +20,4 @@ jobs:
       - run: npm test
       - run: npm audit --audit-level=high
       - run: pip install playwright && playwright install --with-deps chromium
-      - run: python -W ignore -m unittest test_server test_zoho test_transfers test_search test_prefix test_hosting test_safety test_browser test_offline
+      - run: python -W ignore -m unittest test_server test_zoho test_transfers test_search test_prefix test_hosting test_safety test_stalls test_stalls_browser test_browser test_offline

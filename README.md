@@ -144,6 +144,12 @@ on each device. When Zoho is connected:
   stays on after a restart. Selling continues from the shared stock last read;
   sales wait and are sent after **Resume Zoho sync**, which also re-reads
   stock. **Move stock** is unavailable while paused.
+- **Stall lists** (admin) hold the stock taken to one stall as a **Sales Order** under the stall customer, from any Zoho
+  location. Making a list reserves the stock; sales come off the list and are not sent to Zoho yet. **Close stall** cuts
+  the order down to what was sold, so the rest is free again, and then invoices each bill against it. Bills under ₹200
+  without customer details share one invoice per day. Returns given before closing are simply not invoiced. An open Sales
+  Order made in Zoho can also be used. Sellers choose the list above the products; it also works offline. A sale that
+  arrives after closing is kept, marked and invoiced by itself. Batch numbers are not sent to Zoho.
 - Refunds are **not** sent to Zoho automatically. They are listed under
   **Zoho sync → Refunds to enter in Zoho**: create the sales return and credit
   note in Zoho, then click **Entered in Zoho**.

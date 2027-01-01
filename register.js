@@ -137,6 +137,21 @@ export function nextCatalogue(saved, answer, pending = []) {
   return products;
 }
 
+/** The products of an open stall list on this device: what the server says is left, less sales not yet uploaded. */
+export function listProducts(list, pending = []) {
+  return nextCatalogue([], { products: list.products }, pending.filter(sale => sale.list === list.id));
+}
+
+/** Chooses which stock the register sells from: a stall list, or the stall location itself ("main"). */
+export function useStock(state, choice) {
+  const lists = state.lists ?? [];
+  if (choice !== undefined) state.list = choice;
+  if (state.list !== 'main' && !lists.some(list => list.id === state.list)) state.list = undefined;
+  // With one list there is nothing to choose; with more, the seller has to say which.
+  if (!state.list) state.list = !lists.length ? 'main' : lists.length === 1 ? lists[0].id : undefined;
+  state.products = state.list === 'main' ? state.mainProducts : lists.find(list => list.id === state.list)?.products ?? [];
+}
+
 /** Adds up report rows by the given key, largest first. Each group keeps its rows. */
 export function totalItems(rows, key) {
   const groups = new Map();

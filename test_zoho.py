@@ -42,7 +42,8 @@ class FakeZoho(ThreadingHTTPServer):
         self.locations = [{"location_id": STALL, "location_name": "Stall", "status": "active"},
                           {"location_id": MAIN, "location_name": "Main", "status": "active"},
                           {"location_id": "902", "location_name": "Old godown", "status": "inactive"}]
-        self.transfer_orders = {}
+        self.transfer_orders, self.orders = {}, {}
+        self.lose_order_reply = False  # the Sales Order is created, but the reply is lost
         self.limited = False           # the daily API limit is used up: True, or one app ("books")
         self.down = False              # every API call fails with 503
         self.lose_create_reply = False  # transfer order is created, but the reply is lost
@@ -55,12 +56,21 @@ class FakeZoho(ThreadingHTTPServer):
         ]
         self.codes = {"good-code"}
 
+    def committed(self, item_id, location):
+        """Units on confirmed Sales Orders that are not invoiced yet."""
+        return sum(line["quantity"] - line["quantity_invoiced"] for order in self.orders.values() if order["status"] in ("open", "confirmed")
+                   for line in order["line_items"] if (line["item_id"], line["location_id"]) == (item_id, location))
+
+    def free(self, item_id, location):
+        return self.items[item_id]["stock"].get(location, 0) - self.committed(item_id, location)
+
     def over_limit(self, path):
         return self.limited is True or bool(self.limited) and path.startswith(f"/{self.limited}/")
 
     def details(self, item_id):
         item = self.items[item_id]
-        locations = [{"location_id": loc, "location_stock_on_hand": str(qty)} for loc, qty in item["stock"].items()]
+        locations = [{"location_id": loc, "location_stock_on_hand": str(qty), "location_available_for_sale_stock": float(qty) - self.committed(item_id, loc)}
+                     for loc, qty in item["stock"].items()]
         return {**{k: v for k, v in item.items() if k != "stock"}, "locations": locations}
 
 
@@ -137,6 +147,20 @@ class FakeHandler(BaseHTTPRequestHandler):
                         stock[order["to_location_id"]] = stock.get(order["to_location_id"], 0) + line["quantity_transfer"]
                     order["status"] = "transferred"
             return self.reply({"code": 0, "message": "The status of the Transfer Order has been updated."})
+        if url.path == "/inventory/v1/salesorders":
+            order_id = str(6000 + len(server.orders))
+            server.orders[order_id] = {**body, "salesorder_id": order_id, "salesorder_number": f"SO-{len(server.orders) + 1:05d}", "status": "draft",
+                                       "line_items": [{**line, "line_item_id": f"{order_id}{index}", "quantity_invoiced": 0} for index, line in enumerate(body["line_items"])]}
+            if server.lose_order_reply:
+                server.lose_order_reply = False
+                return self.reply({"code": 1, "message": "Gateway timeout"}, 504)
+            return self.reply({"code": 0, "salesorder": server.orders[order_id]}, 201)
+        if "/salesorders/" in url.path and "/status/" in url.path:
+            order, step = server.orders[url.path.split("/")[-3]], url.path.split("/")[-1]
+            # Zoho Books calls the step "open", Zoho Inventory "confirmed".
+            assert step in ("void", "open" if self.path.startswith("/books/") else "confirmed")
+            order["status"] = step
+            return self.reply({"code": 0})
         if url.path == "/inventory/v1/invoices":
             invoice_id = str(5000 + len(server.invoices))
             total = 0.0
@@ -144,6 +168,10 @@ class FakeHandler(BaseHTTPRequestHandler):
                 item = server.items[line["item_id"]]
                 item["stock"][line["location_id"]] -= line["quantity"]
                 total += line["rate"] * line["quantity"] - float(line.get("discount", 0))
+                if line.get("salesorder_item_id"):
+                    placed = next(row for order in server.orders.values() for row in order["line_items"] if row["line_item_id"] == line["salesorder_item_id"])
+                    placed["quantity_invoiced"] += line["quantity"]
+                    assert placed["item_id"] == line["item_id"] and placed["quantity_invoiced"] <= placed["quantity"]
             if server.round_totals:
                 total = round(total)
             invoice = {"invoice_id": invoice_id, "invoice_number": f"INV-{len(server.invoices) + 1:05d}", "status": "draft",
@@ -164,6 +192,20 @@ class FakeHandler(BaseHTTPRequestHandler):
             server.payments.append(body)
             return self.reply({"code": 0, "payment": {"payment_id": str(7000 + len(server.payments))}}, 201)
         self.reply({"code": 404, "message": "not found"}, 404)
+
+    def do_PUT(self):
+        url = urlsplit(self.path)
+        server = self.server
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        server.calls.append(("PUT", url.path, body))
+        if server.down:
+            return self.reply({"code": 1, "message": "Service unavailable"}, 503)
+        order = server.orders[url.path.split("/")[-1]]
+        before = {line["line_item_id"]: line for line in order["line_items"]}
+        # As in Zoho, a line that is left out is removed.
+        order["line_items"] = [{"quantity_invoiced": 0, "line_item_id": f"{order['salesorder_id']}n{index}", **before.get(line.get("line_item_id"), {}), **line}
+                               for index, line in enumerate(body["line_items"])]
+        self.reply({"code": 0, "salesorder": order})
 
     def do_GET(self):
         url = urlsplit(self.path)
@@ -206,6 +248,13 @@ class FakeHandler(BaseHTTPRequestHandler):
             return self.reply({"code": 0, "items": items, "page_context": {"has_more_page": False}})
         if url.path.startswith("/inventory/v1/items/"):
             return self.reply({"code": 0, "item": server.details(parts[-1])})
+        if url.path == "/inventory/v1/salesorders":
+            found = [o for o in server.orders.values() if o.get("reference_number") == query.get("reference_number", o.get("reference_number"))
+                     and (query.get("filter_by") != "Status.Open" or o["status"] in ("open", "confirmed")) and o["customer_id"] == query.get("customer_id", o["customer_id"])]
+            return self.reply({"code": 0, "salesorders": [{**{k: v for k, v in o.items() if k != "line_items"}, "quantity": sum(line["quantity"] for line in o["line_items"]),
+                                                           "quantity_invoiced": sum(line["quantity_invoiced"] for line in o["line_items"])} for o in found]})
+        if url.path.startswith("/inventory/v1/salesorders/"):
+            return self.reply({"code": 0, "salesorder": server.orders[parts[-1]]})
         if url.path == "/inventory/v1/invoices":
             found = [i for i in server.invoices.values() if i["reference_number"] == query.get("reference_number")]
             return self.reply({"code": 0, "invoices": found})

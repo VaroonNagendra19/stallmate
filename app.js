@@ -1,7 +1,8 @@
 import { transaction, testStorage } from './store.js';
-import { addSale, billDiscount, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue, totalItems } from './register.js';
+import { addSale, billDiscount, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue, totalItems, listProducts, useStock } from './register.js';
 import { createScanner, testBarcodeReader } from './scanner.js';
 import { labelDecoder, testLabelReader } from './label.js';
+import { stallLists } from './stalls.js';
 
 // Asked for the "desktop site", a phone shows a page of about 980 pixels on its narrow screen, so everything is tiny.
 const fitScreen = () => document.documentElement.classList.toggle('phone-desktop',
@@ -188,7 +189,9 @@ async function syncRegister() {
         await transaction(data => { for (const item of data.pending) if (item.id === sale.id) item.refused = error.message; });
       }
     }
-    const catalog = await api('catalog', undefined, SYNC_TIME);
+    // The server shows the admin which phones still hold sales before a stall is closed.
+    const waiting = (await transaction()).pending?.length ?? 0;
+    const catalog = await api('catalog?' + new URLSearchParams({ device: device.device, waiting, ...(device.list && device.list !== 'main' ? { list: device.list } : {}) }), undefined, SYNC_TIME);
     zohoAttention = catalog.attention ?? 0;
     await transaction(data => {
       data.maxDiscount = catalog.maxDiscount;
@@ -198,7 +201,10 @@ async function syncRegister() {
     if (catalog.source === 'zoho') {
       // Zoho mode: every device shows the shared stall stock, less this device's sales not yet uploaded.
       await transaction(data => {
-        data.products = nextCatalogue(data.zoho ? data.products : [], catalog, data.pending);
+        const main = data.pending?.filter(sale => !sale.list);
+        data.mainProducts = nextCatalogue(data.zoho ? data.mainProducts ?? data.products : [], catalog, main);
+        data.lists = (catalog.lists ?? []).map(list => ({ ...list, products: listProducts(list, data.pending) }));
+        useStock(data);
         data.zoho = true;
         data.transfers = catalog.transfers;
       });
@@ -323,10 +329,12 @@ function addZohoResult(item) {
   throw new Error('No stock of ' + item.name + ' at any location.');
 }
 
+const onList = () => !!state?.lists?.length && state.list !== 'main';
 function searchZoho() {
   clearTimeout(zohoSearchTimer);
   const query = byId('search').value.trim();
-  if (!zohoMode || query.length < 2) {
+  // A stall list is complete on the device: nothing outside it may be sold.
+  if (!zohoMode || onList() || query.length < 2) {
     zohoSearch = { query: '', items: null, error: '' };
     return;
   }
@@ -403,10 +411,11 @@ function renderCheckout() {
     tile.append(tileTop(item, item.stock > 0 ? item.stock + ' left' : 'Out of stock', item.stock < 3), element('strong', item.name), element('small', item.sku), tileBottom(item));
     return tile;
   }));
-  if (!products.length) byId('products').append(element('p', zohoMode && !state.products.length ? noSavedProducts()
-    : search ? 'No product matches “' + byId('search').value.trim() + '”.' : zohoMode ? noStallStock() : 'Add products under Stall stock to start.'));
-  else if (search && products.every(item => !item.stock)) byId('products').prepend(element('p', 'Found, but out of stock at the stall.', 'search-status low'));
-  if (zohoMode && search.length >= 2) byId('products').prepend(element('p', zohoSearch.error || 'Searching Zoho…', 'search-status'));
+  if (!products.length) byId('products').append(element('p', zohoMode && state.lists?.length && !state.list ? 'Choose the stall you are selling at, above.'
+    : zohoMode && !state.products.length ? noSavedProducts()
+    : search ? 'No product matches “' + byId('search').value.trim() + '”' + (onList() ? ' on this stall list.' : '.') : zohoMode ? noStallStock() : 'Add products under Stall stock to start.'));
+  else if (search && products.every(item => !item.stock)) byId('products').prepend(element('p', onList() ? 'Found, but none is left on this stall list.' : 'Found, but out of stock at the stall.', 'search-status low'));
+  if (zohoMode && !onList() && search.length >= 2) byId('products').prepend(element('p', zohoSearch.error || 'Searching Zoho…', 'search-status'));
   renderBill();
 }
 
@@ -562,7 +571,7 @@ function updateTabs() {
 function renderZohoStock() {
   const listed = state.products.filter(item => item.listed !== false);
   const others = state.products.filter(item => item.listed === false);
-  byId('catalog-status').textContent = listed.length + ' products at the stall location';
+  byId('catalog-status').textContent = listed.length + (onList() ? ' products on the stall list ' + state.lists.find(list => list.id === state.list)?.name : ' products at the stall location');
   const row = item => {
     const line = element('article', undefined, 'stock-line');
     const label = element('div');
@@ -605,7 +614,7 @@ function renderZohoStock() {
 
 const zohoStates = {
   pending: 'Waiting to send to Zoho', retrying: 'Waiting to send to Zoho (retrying)', invoiced: 'Sending to Zoho',
-  paid: 'In Zoho', review: 'Zoho: check total', error: 'Zoho: needs attention',
+  listed: 'Invoiced when the stall is closed', skipped: 'Returned before the stall closed', paid: 'In Zoho', review: 'Zoho: check total', error: 'Zoho: needs attention',
 };
 function zohoLabel(sale) {
   if (!sale.zoho) return zohoMode ? 'Waiting to send to Zoho' : '';
@@ -824,6 +833,8 @@ function startReturn(sale) {
 const updates = new BroadcastChannel('slowlife-stall-pos');
 async function refresh() {
   state = await transaction();
+  // A product that left the stock being sold from cannot stay in the bill.
+  for (const sku of cart.keys()) if (!billItem(sku)) { cart.delete(sku); itemDiscounts.delete(sku); }
   if (zohoMode !== !!state.zoho || zohoTransfers !== !!state.transfers) {
     zohoMode = !!state.zoho;
     zohoTransfers = !!state.transfers;
@@ -831,10 +842,37 @@ async function refresh() {
   }
   updateTabs();
   renderCheckout();
+  renderSellFrom();
   renderStock();
   renderRefused();
   renderConnection();
 }
+function renderSellFrom() {
+  const box = byId('sell-from');
+  const select = box.querySelector('select');
+  box.hidden = !zohoMode || !state.lists?.length;
+  const options = [...(state.list ? [] : [['Choose a stall', '']]), ...(state.lists ?? []).map(list => [list.name + (list.locationName ? ' · ' + list.locationName + ' stock' : ''), list.id]), ['No stall list: stall location stock', 'main']];
+  const drawn = JSON.stringify(options);
+  if (drawn !== box.dataset.drawn) {
+    select.replaceChildren(...options.map(([label, value]) => new Option(label, value)));
+    box.dataset.drawn = drawn;
+  }
+  select.value = state.list ?? '';
+}
+byId('sell-from').querySelector('select').addEventListener('change', event => run(async () => {
+  const choice = event.target.value;
+  if (cart.size && !confirm('The bill on the screen is emptied when you change what you sell from. Continue?')) {
+    renderSellFrom();
+    return;
+  }
+  cart.clear();
+  cartSources.clear();
+  itemDiscounts.clear();
+  byId('search').value = '';
+  await update(data => useStock(data, choice || undefined));
+  searchZoho();
+  void syncRegister();
+}));
 function renderRefused() {
   const refused = state.pending?.filter(sale => sale.refused) ?? [];
   byId('refused').hidden = !refused.length;
@@ -896,6 +934,7 @@ async function openView(view) {
   if (view === 'cashiers') await loadCashiers();
   if (view === 'zoho-sync') await loadZoho();
   if (view === 'move-stock') await loadTransfers();
+  if (view === 'stall-lists') await stalls.load();
   if (view === 'settings' || view === 'zoho-connect') await loadConnection();
   if (view === 'settings' || view === 'discount-settings') await loadDiscount();
 }
@@ -1012,7 +1051,7 @@ byId('scan-label').addEventListener('click', () => run(async () => {
   byId('label-matches').replaceChildren();
   labelShown = '';
   labelProducts = state.products;
-  if (zohoMode && navigator.onLine) {
+  if (zohoMode && !onList() && navigator.onLine) {
     // Compare with every product, so one that is not at the stall is not mistaken for one that is.
     try { labelProducts = (await api('zoho/products', undefined, 4000)).items; } catch { /* the saved products still work */ }
   }
@@ -1070,6 +1109,7 @@ bill.addEventListener('submit', event => {
         const elsewhere = Array.from(cartSources.values(), product => ({ ...product }));
         addSale({ products: [...data.products, ...elsewhere], sales: data.pending }, cart, discount, payment, confirmed, key);
         sale = data.pending[0];
+        if (data.zoho && data.list && data.list !== 'main') sale.list = data.list;
         if (check) sale.checking = Date.now();
       });
       if (check) await checkSale(sale);
@@ -1744,6 +1784,15 @@ byId('transfer-form').addEventListener('submit', event => {
   });
 });
 
+const stalls = stallLists({ byId, element, button, run, money, clock, selectView, api: async (...call) => {
+  try {
+    return await api(...call);
+  } catch (error) {
+    if (error.status === 401 || error.status === 403) await signedOut();
+    throw error;
+  }
+}, changed: syncRegister });
+
 // ---- Connection, and preparing for offline billing ----
 function setServer(next) {
   if (!navigator.onLine) next = 'offline';
@@ -1788,7 +1837,7 @@ byId('chip-attention').addEventListener('click', () => run(async () => {
 }));
 
 const files = {
-  app: ['./', './index.html', './style.css', './app.js', './store.js', './register.js', './scanner.js', './label.js'],
+  app: ['./', './index.html', './style.css', './app.js', './store.js', './register.js', './scanner.js', './label.js', './stalls.js'],
   barcode: ['./node_modules/@zxing/library/umd/index.min.js'],
   label: ['./node_modules/tesseract.js/dist/tesseract.esm.min.js', './node_modules/tesseract.js/dist/worker.min.js',
     './node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'],
