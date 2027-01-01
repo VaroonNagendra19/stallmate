@@ -149,7 +149,8 @@ export function listProducts(list, pending = []) {
 export function useStock(state, choice) {
   const lists = state.lists ?? [];
   if (choice !== undefined) state.list = choice;
-  if (!lists.some(list => list.id === state.list)) state.list = undefined;
+  // A list that was closed for the day goes on as tomorrow's.
+  if (!lists.some(list => list.id === state.list)) state.list = state.list && lists.find(list => list.follows === state.list)?.id;
   // With one list there is nothing to choose; with more, the seller has to say which.
   if (!state.list && lists.length === 1) state.list = lists[0].id;
   state.products = !lists.length || state.office ? state.mainProducts ?? state.products ?? [] : lists.find(list => list.id === state.list)?.products ?? [];

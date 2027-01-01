@@ -811,8 +811,8 @@ class Handler(BaseHTTPRequestHandler):
     def stall_action(self, body, user):
         sync = self.server.zoho
         action, list_id = body.get("action"), body.get("id")
-        # Cashiers can take stock to a stall and close it. Changing a list stays with the admin.
-        if user["role"] != "admin" and action not in ("orders", "create", "adopt", "make", "close", "retry"):
+        # Cashiers can take stock to a stall, add to it and close it. Lowering or removing a list stays with the admin.
+        if user["role"] != "admin" and action not in ("orders", "create", "adopt", "make", "change", "close", "retry"):
             raise ClientError(403, "Sign in as admin to do this.")
 
         def name():
@@ -851,10 +851,14 @@ class Handler(BaseHTTPRequestHandler):
                 wanted = quantities("lines", 0)
                 # No sale may slip in between the check and the change.
                 with self.server.selling:
-                    sync.lists.change(list_id, wanted)
+                    sync.lists.change(list_id, wanted, only_more=user["role"] != "admin")
             elif action == "close":
+                counted, tomorrow = quantities("counted", 0), None
+                if body.get("tomorrow"):
+                    tomorrow = (uuid(body["tomorrow"]), name())
+                    require(not sync.lists.get(tomorrow[0]), "That list exists already.")
                 with self.server.selling:
-                    sync.lists.close(list_id, quantities("counted", 0), user["name"])
+                    sync.lists.close(list_id, counted, user["name"], tomorrow)
             elif action == "retry":
                 sync.lists.retry(list_id)
             else:

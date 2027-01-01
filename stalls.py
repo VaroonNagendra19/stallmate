@@ -1,6 +1,7 @@
 """Stall lists: the stock taken to one stall, kept in Zoho as a Sales Order.
 
-making  -> the Sales Order is not in Zoho yet (Zoho was busy); nothing can be sold from it
+making  -> the Sales Order is not in Zoho yet (Zoho was busy); nothing can be sold from it, unless it goes on from
+           yesterday's list ("follows"): that stock is on the table already
 open    -> confirmed in Zoho, which reserves the stock; sales only lower the list in the POS
 closing -> selling has stopped; the order is cut down to what was sold, then the sales are invoiced against it:
            one invoice for each day, or one for each bill if the admin chose that
@@ -15,7 +16,7 @@ import zoho
 SMALL_BILL = 200_00  # paise: with an invoice for each bill, smaller ones still share one (CGST section 31(3)(b), rule 46)
 DONE = ("paid", "review", "skipped")
 COLUMNS = ("id", "name", "location", "lines", "state", "order_id", "order_number", "own", "created", "created_by", "closing", "closed",
-           "closed_by", "counted", "netted", "released", "message", "attempts", "next_try")
+           "closed_by", "counted", "netted", "released", "message", "attempts", "next_try", "follows")
 JSON_COLUMNS = ("lines", "counted", "netted")
 
 
@@ -41,6 +42,8 @@ class StallLists:
                     released INTEGER NOT NULL DEFAULT 0, message TEXT,
                     attempts INTEGER NOT NULL DEFAULT 0, next_try REAL NOT NULL DEFAULT 0
                 )""")
+            if "follows" not in {row[1] for row in db.execute("PRAGMA table_info(stall_lists)")}:
+                db.execute("ALTER TABLE stall_lists ADD COLUMN follows TEXT")
 
     # ---- reading ---------------------------------------------------------------------------
 
@@ -97,12 +100,12 @@ class StallLists:
 
     def for_sale(self):
         """The open lists as a device needs them: the products taken, at today's price, with what is left."""
-        opened = self.all("open")
+        opened = [entry for entry in self.all("open", "making") if entry["state"] == "open" or entry["follows"]]
         if not opened:
             return []
         known = {product["zoho"]: product for product in self.sync.catalog(everything=True)}
         names = self.sync.saved_location_names()
-        return [{"id": entry["id"], "name": entry["name"], "order": entry["order_number"], "location": entry["location"],
+        return [{"id": entry["id"], "name": entry["name"], "follows": entry["follows"], "order": entry["order_number"], "location": entry["location"],
                  "locationName": names.get(entry["location"], ""),
                  "products": [{"sku": row["sku"], "name": row["name"], "zoho": row["zoho"], "stock": row["left"], "taken": row["taken"],
                                "price": known.get(row["zoho"], row)["price"], "barcode": known.get(row["zoho"], {}).get("barcode", "")}
@@ -119,7 +122,7 @@ class StallLists:
     def settled_refunds(self):
         """Refunds given before the invoice was made: that stock is simply not invoiced, so nothing needs entering in Zoho."""
         refunds = {refund for entry in self.all("closing", "closed") for refund in entry["netted"]}
-        for entry in self.all("open"):
+        for entry in self.all("open", "making"):
             refunds |= {refund["id"] for sale in self.sales(entry["id"]) for refund in sale["returns"]}
         refunds |= {refund for group in self.groups("g.list_id IS NULL AND g.netted != '[]'") for refund in group["netted"]}
         held = self.held()
@@ -132,7 +135,7 @@ class StallLists:
         states = self.sync.statuses([sale["id"] for sale in sales])
         names = self.sync.saved_location_names()
         money = sum(sale["total"] - sum(refund["total"] for refund in sale["returns"]) for sale in sales)
-        return {**{key: entry[key] for key in ("id", "name", "state", "created", "closing", "closed", "message", "counted")},
+        return {**{key: entry[key] for key in ("id", "name", "state", "created", "closing", "closed", "message", "counted", "follows")},
                 "order": entry["order_number"], "location": entry["location"], "locationName": names.get(entry["location"], ""),
                 "lines": self.figures(entry, sales), "bills": len(sales), "amount": money,
                 "invoices": len({states[sale["id"]]["invoice"] for sale in sales if sale["id"] in states and states[sale["id"]]["invoice"]}),
@@ -196,6 +199,9 @@ class StallLists:
         entry = self.need(list_id, "making", "open")
         if entry["state"] == "open":
             return entry
+        before = entry["follows"] and self.get(entry["follows"])
+        if before and not before["released"]:
+            raise problem(f"{before['name']} is still being closed in Zoho. This list follows by itself.", retry=True)
         call = self.sync.client.call
         try:
             order = self.find_order(entry)
@@ -237,13 +243,15 @@ class StallLists:
         except zoho.ZohoError:
             pass
 
-    def change(self, list_id, wanted):
+    def change(self, list_id, wanted, only_more=False):
         """Sets how much is taken of each product: more stock fetched during the stall, or some sent back."""
         with self.sync.transfer_lock:
             entry = self.need(list_id, "open")
             current = {line["zoho"]: line["taken"] for line in entry["lines"]}
             out = {row["zoho"]: row["taken"] - row["left"] for row in self.figures(entry)}
             for row in entry["lines"]:
+                if only_more and wanted.get(row["zoho"], row["taken"]) < row["taken"]:
+                    raise problem(f"You can only add stock. The list has {row['taken']} of {row['name']}; the admin can lower that.")
                 if wanted.get(row["zoho"], row["taken"]) < out[row["zoho"]]:
                     raise problem(f"{out[row['zoho']]} of {row['name']} are already sold, so the list cannot hold fewer.")
             known = self.products(entry["location"], wanted, current)
@@ -275,6 +283,8 @@ class StallLists:
         """Drops a list that never became usable, with its order if Zoho did receive it."""
         with self.sync.transfer_lock:
             entry = self.need(list_id, "making")
+            if self.sales(list_id):
+                raise problem("Something was already sold from this list, so it cannot be removed.")
             order = self.find_order(entry)
             if order:
                 self.sync.client.call("POST", f"/salesorders/{order['salesorder_id']}/status/void")
@@ -328,9 +338,22 @@ class StallLists:
 
     # ---- closing -----------------------------------------------------------------------------
 
-    def close(self, list_id, counted, by):
-        """Stops selling from the list. The background worker does the rest, so a slow Zoho holds nobody up."""
+    def close(self, list_id, counted, by, tomorrow=None):
+        """Stops selling from the list. The background worker does the rest, so a slow Zoho holds nobody up.
+
+        "tomorrow" is the id and name of a list that goes on with what was counted. It can be sold from at once; its
+        Sales Order is made as soon as this list has let go of the stock.
+        """
         entry = self.need(list_id, "open")
+        if tomorrow:
+            # More than expected cannot be kept aside: Zoho does not have it.
+            rest = [(line, min(counted.get(line["zoho"], line["left"]), line["left"])) for line in self.figures(entry) if line["taken"]]
+            lines = [{**{key: line[key] for key in ("zoho", "sku", "name", "price")}, "taken": units, "reserved": [[None, units]]} for line, units in rest if units]
+            if not lines:
+                raise problem("Nothing is left for tomorrow. Close the stall, then make a new list.")
+            with self.ledger.connect() as db:
+                db.execute("""INSERT INTO stall_lists (id, name, location, lines, state, created, created_by, follows)
+                              VALUES (?, ?, ?, ?, 'making', ?, ?, ?)""", (*tomorrow, entry["location"], json.dumps(lines), zoho.now(), by, list_id))
         netted = [refund["id"] for sale in self.sales(list_id) for refund in sale["returns"]]
         self.save(list_id, state="closing", closing=zoho.now(), closed_by=by, counted=counted, netted=netted, message=None, attempts=0, next_try=0)
         self.sync.wake.set()
@@ -376,6 +399,23 @@ class StallLists:
                     return
             except (KeyError, ValueError, TypeError) as error:
                 self.save(entry["id"], message=f"Unexpected Zoho reply ({error}).", next_try=float("inf"))
+        for entry in self.all("making"):
+            before = entry["follows"] and self.get(entry["follows"])
+            # Until yesterday's order is cut down, Zoho would count the same stock twice.
+            if not before or not before["released"] or entry["next_try"] > time.time() or self.sync.stop.is_set():
+                continue
+            try:
+                with self.sync.transfer_lock:
+                    self.make(entry["id"])
+            except zoho.ZohoPausedError:
+                return
+            except zoho.ZohoError as error:
+                attempts = entry["attempts"] + 1
+                self.save(entry["id"], attempts=attempts, next_try=(
+                    time.time() + min(60 * 2 ** min(attempts, 10), zoho.RETRY_LIMIT) if error.retry else float("inf")))
+                if error.unreachable:
+                    self.sync.outage = True
+                    return
 
     def finish(self, entry):
         bills = [self.billed(sale, entry["netted"]) for sale in self.sales(entry["id"])]

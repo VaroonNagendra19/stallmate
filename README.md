@@ -153,7 +153,8 @@ on each device. When Zoho is connected:
 - **Stall lists** hold the stock taken to one stall as a **Sales Order** under the stall customer, from any Zoho location.
   Admins and cashiers can make one, by typing or by scanning product labels, or use an open Sales Order made in Zoho.
   Making a list reserves the stock; sales come off the list at once. **Close stall** cuts the order down to what
-  was sold, so the rest is free again, and invoices it. Sellers choose the list above the products; it also works
+  was sold, so the rest is free again, and invoices it. **Close today and continue tomorrow** does the same and makes the next day's list from what was
+  counted, from the same location; it can be sold from at once and more stock can be added. Sellers choose the list above the products; it also works
   offline. A sale that arrives after closing is kept, marked and invoiced separately. Batch numbers are not sent to Zoho.
 - Refunds are **not** sent to Zoho automatically. They are listed under
   **Zoho sync → Refunds to enter in Zoho**: create the sales return and credit
