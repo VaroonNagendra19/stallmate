@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1d4a36">
-<title>StallMate | The Slow Life Co.</title>
+<title>StallMate</title>
 <link rel="stylesheet" href="./style.css">
 <script type="module" src="./app.js"></script>
 </head>
 <body>
 <header>
   <button id="menu" type="button" aria-controls="sidebar" aria-expanded="false" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
-  <div class="title"><h1>The Slow Life Co.</h1><p>StallMate</p></div>
+  <div class="title"><h1 id="business-name">StallMate</h1><p id="app-name" hidden>StallMate</p></div>
   <div class="status"><span id="network"></span><span id="session-label"></span><button id="sign-out" type="button" hidden>Sign out</button></div>
 </header>
 <div class="layout">
@@ -113,12 +113,20 @@
       <div id="zoho-list"></div>
     </div>
     <div id="manual-stock">
-    <p>Add products and enter the units assigned to this device for your stall. These quantities are local.</p>
-    <form id="add-product" class="panel fields">
+    <p id="stock-about"></p>
+    <div class="banners" id="product-banners" data-admin-only hidden>
+      <button type="button" class="banner" id="show-add-product" aria-expanded="false" aria-controls="add-product"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span><strong>Add a product</strong><small>Name, SKU, barcode, price and stock</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" id="show-import" aria-expanded="false" aria-controls="import-products"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V9M7 13l5-5 5 5M5 4h14"/></svg><span><strong>Upload a spreadsheet</strong><small>Add or update many products from a CSV file</small></span><i aria-hidden="true">›</i></button>
+    </div>
+    <form id="import-products" class="panel fields" hidden>
+      <p>Columns: <strong>Name</strong>, <strong>SKU</strong>, <strong>Price</strong>, and if you like <strong>Barcode</strong> and <strong>Stock</strong>. In Excel, use File, Save as, CSV. A SKU already on the list is updated; its stock changes only when the file has a Stock column with a number in it.</p>
+      <label>CSV file<input name="file" type="file" accept=".csv,text/csv" required></label>
+      <div class="controls"><button type="submit" class="primary">Upload</button><button type="button" id="product-template">Download a sample file</button></div>
+    </form>
+    <form id="add-product" class="panel fields" hidden>
       <label>Product name<input name="name" required maxlength="120"></label>
       <label>SKU<input name="sku" required maxlength="80"></label>
       <label>Barcode<input name="barcode" maxlength="80"></label>
-      <label>Zoho item ID<input name="zoho" inputmode="numeric" pattern="[0-9]+"></label>
       <label>Price (₹)<input name="price" inputmode="decimal" required></label>
       <label>Starting quantity<input name="stock" type="number" min="0" max="1000000" step="1" required></label>
       <button type="submit" class="primary">Add product</button>
@@ -188,7 +196,9 @@
     <h2>Settings</h2>
     <div class="banners">
       <button type="button" class="banner" data-open="offline"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.6 4.2 4.2 0 0 1 17.5 18M12 11v8M9 16l3 3 3-3"/></svg><span><strong>Prepare for offline</strong><small>Download everything this device needs to bill without internet</small></span><i aria-hidden="true">›</i></button>
-      <button type="button" class="banner" data-open="zoho-connect"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/></svg><span><strong>Zoho Books</strong><small id="zoho-banner">Stock and invoices</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="business-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10l1.5-5h13L20 10M5 10v10h14V10M4 10a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0M10 20v-5h4v5"/></svg><span><strong>Shop name</strong><small id="business-banner">Shown on screens and receipts</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="zoho-connect"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/></svg><span><strong>Zoho Books</strong><small id="zoho-banner">Optional: stock and invoices</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="threadline-connect"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5"/></svg><span><strong>Threadline</strong><small id="threadline-banner">Optional: customers from your sales</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="cashiers"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20a7.5 7.5 0 0 1 15 0"/></svg><span><strong>Cashiers</strong><small>Add cashiers, reset passwords, turn accounts off</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="password-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z"/></svg><span><strong>Admin password</strong><small>Change your own password</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="discount-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18L18 6"/><circle cx="7.5" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/></svg><span><strong>Cashier discount limit</strong><small id="discount-banner"></small></span><i aria-hidden="true">›</i></button>
@@ -219,6 +229,26 @@
     </div>
     <div id="items-list" aria-live="polite"></div>
     <p class="fine">Amounts are after discount. A return counts on the day it was returned, against the cashier who made the sale. Sales still waiting on a phone show here once they are uploaded.</p>
+  </section>
+  <section id="business-settings" class="panel settings" data-parent="settings" hidden>
+    <button type="button" class="back" data-open="settings">‹ Settings</button>
+    <h2>Shop name</h2>
+    <form id="business-form" class="fields">
+      <label>Name on screens and receipts<input name="business" required maxlength="60"></label>
+      <button type="submit" class="primary">Save</button>
+    </form>
+  </section>
+  <section id="threadline-connect" class="panel settings" data-parent="settings" hidden>
+    <button type="button" class="back" data-open="settings">‹ Settings</button>
+    <h2>Threadline</h2>
+    <p id="threadline-status"></p>
+    <p>When a phone number is typed at checkout, that customer appears in Threadline with their name, phone, email, last stall purchase and total. Sales without a phone number are not sent. Nobody is marked as having agreed to marketing; record that in Threadline yourself.</p>
+    <form id="threadline-form" class="fields">
+      <label>Address from Threadline<input name="address" type="url" required maxlength="200" autocomplete="off" placeholder="https://threadline.zoftiq.com/api/inbound/…"></label>
+      <p>In Threadline open Settings, AI and integrations, Other data. Add a source called StallMate and copy its address.</p>
+      <button type="submit" class="primary">Connect</button>
+    </form>
+    <button type="button" id="threadline-off" hidden>Disconnect</button>
   </section>
   <section id="discount-settings" class="panel settings" data-parent="settings" hidden>
     <button type="button" class="back" data-open="settings">‹ Settings</button>

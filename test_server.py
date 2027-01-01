@@ -52,7 +52,7 @@ class PermissionsTest(unittest.TestCase):
     def test_admin_password_and_cashier_management(self):
         admin = self.sign_in("admin")
         cashier = self.sign_in("cashier")
-        self.assertEqual(self.request("GET", "/api/session", cashier)[1], {"role": "cashier", "id": self.asha, "name": "Asha"})
+        self.assertEqual(self.request("GET", "/api/session", cashier)[1], {"role": "cashier", "id": self.asha, "name": "Asha", "business": "", "receiptPrefix": "SM"})
         body = {"currentPassword": "test-admin-pass", "newPassword": "a1-longer"}
         self.assertEqual(self.request("POST", "/api/passwords", body=body)[0], 401)
         self.assertEqual(self.request("POST", "/api/passwords", cashier, body)[0], 403)
@@ -76,10 +76,10 @@ class PermissionsTest(unittest.TestCase):
         meena = self.sign_in("cashier", "Meena", "meena-pass")
         # Reset password signs Meena out; turning Asha off blocks her sign-in.
         self.assertEqual(self.request("POST", "/api/cashiers", admin, {"id": created["id"], "password": "new-meena"})[0], 200)
-        self.assertEqual(self.request("GET", "/api/session", meena)[1], {"role": None})
+        self.assertEqual(self.request("GET", "/api/session", meena)[1], {"role": None, "business": "", "receiptPrefix": "SM"})
         self.sign_in("cashier", "Meena", "new-meena")
         self.assertEqual(self.request("POST", "/api/cashiers", admin, {"id": self.asha, "active": False})[0], 200)
-        self.assertEqual(self.request("GET", "/api/session", cashier)[1], {"role": None})
+        self.assertEqual(self.request("GET", "/api/session", cashier)[1], {"role": None, "business": "", "receiptPrefix": "SM"})
         self.assertEqual(self.request("POST", "/api/login", body={"role": "cashier", "name": "Asha", "password": "test-cashier-pass"})[0], 401)
         self.assertEqual(self.request("POST", "/api/cashiers", admin, {"id": self.asha, "active": True})[0], 200)
         self.sign_in("cashier")

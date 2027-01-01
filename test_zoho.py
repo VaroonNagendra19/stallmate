@@ -232,6 +232,7 @@ class ZohoSyncTest(unittest.TestCase):
         }))
         self.config = zoho.load_config(path)
         self.ledger = Ledger(Path(files.name) / "ledger.sqlite3")
+        self.ledger.keep_tslc()
         self.sync = zoho.ZohoSync(self.config, self.ledger, zoho.ZohoClient(self.config, min_interval=0))
 
     def sell(self, lines, discount=0, payment="UPI"):

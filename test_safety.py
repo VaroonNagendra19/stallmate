@@ -330,6 +330,7 @@ class SafetyTest(HostedCase):
         with closing(sqlite3.connect(restored)) as db:
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         ledger = Ledger(restored)
+        ledger.keep_tslc()
         self.assertTrue(ledger.has_sale(sale["id"]))
         self.assertEqual([c["name"] for c in ledger.cashiers()], ["Asha"])
         self.assertIn("admin", ledger.credentials())

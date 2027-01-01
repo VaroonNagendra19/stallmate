@@ -1,6 +1,18 @@
-# StallMate — The Slow Life Co.
+# StallMate
 
-First milestone for a private POS. Start with a single device and sample data.
+A point of sale for stalls and small shops. It works on its own; Zoho Books is an optional connection.
+
+## Without Zoho
+
+The admin opens **Stall stock** and adds products, or uploads a CSV with Name, SKU, Price and, if wanted, Barcode and
+Stock. The list, prices and stock are on the POS server and every device shares them. A sale takes its units off once,
+even if it is sent twice; a return that is restocked puts them back. Online, a sale of more than is left is refused; a
+sale made offline is always kept, with a note for the admin. Under **Settings → Shop name** the admin sets the name
+shown on screens and receipts. Receipt numbers start with `SM`. A POS that was already in use keeps its name, The Slow
+Life Co., and its `TSLC` numbers, which match its invoices in Zoho.
+
+Connecting Zoho Books later (**Settings → Zoho Books**) brings products, prices and stock from Zoho instead, and turns
+each sale into a paid invoice.
 
 ## Run the shared POS on Windows
 
@@ -23,6 +35,12 @@ Choose **Admin** at sign-in to see the **Admin dashboard**, daily payment
 totals, receipts, refunds and CSV export. Choose **Cashier**, then type your
 own name and password, for checkout, camera scanning, and local stall stock.
 Cashier accounts cannot read sales history or submit refunds on the server.
+
+## Threadline
+
+**Settings → Threadline** is optional. With the address of an Other data source in Threadline, customers whose phone
+number is typed at checkout appear there as contacts with their last stall purchase and total. Nothing is sent for sales
+without a phone number, and nobody is marked as having agreed to marketing.
 
 ## Multiple cashiers
 
@@ -55,7 +73,7 @@ its local stock when it syncs. The app records refunds after you issue them
 in your payment service.
 
 Sales are linked across devices when both use the same server. Catalog and
-stall quantities are still per browser. Sales stored by older versions remain
+stall quantities are shared once the admin adds the first product on the server, or Zoho is connected. Before that they are per browser. Sales stored by older versions remain
 in their original browser and are not automatically uploaded to the shared ledger.
 Changing the address also changes which browser data is available.
 
