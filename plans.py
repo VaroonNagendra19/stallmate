@@ -1,11 +1,14 @@
-"""What each plan of StallMate opens. POS_PLAN is set on the server of each shop: starter, growth or business.
-Without POS_PLAN everything is open, as in our own shop. The website's plan list must say the same as this table."""
+"""What each plan of StallMate opens. Our own shop has no plan, and everything is open there.
+
+For one shop on its own server, POS_PLAN names the plan. With many shops on one server (shops.py), the admin page does.
+The website's plan list must say the same as this table."""
 import os
 
 PLANS = {
     "starter": {"name": "Starter", "cashiers": 2, "open": ()},
-    "growth": {"name": "Growth", "cashiers": 10, "open": ("items-sold", "threadline")},
-    "business": {"name": "Business", "cashiers": None, "open": ("items-sold", "threadline", "zoho")},
+    "growth": {"name": "Growth", "cashiers": 5, "open": ("items-sold", "threadline")},
+    "business": {"name": "Business", "cashiers": 15, "open": ("items-sold", "threadline", "zoho")},
+    "custom": {"name": "Custom", "cashiers": None, "open": ("items-sold", "threadline", "zoho")},
 }
 NAMES = {"items-sold": "Items sold by cashier", "threadline": "The Threadline connection", "zoho": "The Zoho Books connection"}
 
@@ -15,7 +18,7 @@ def current():
     if not key:
         return None
     if key not in PLANS:
-        raise SystemExit("POS_PLAN must be starter, growth or business.")
+        raise SystemExit("POS_PLAN must be starter, growth, business or custom.")
     return PLANS[key]
 
 

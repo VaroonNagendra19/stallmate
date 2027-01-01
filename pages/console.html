@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>StallMate admin</title>
+<link rel="stylesheet" href="/pages.css">
+<script type="module" src="/console.js"></script>
+</head>
+<body class="console">
+<header><span class="brand"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#1d4a36"/><path fill="none" stroke="#f2c14e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M9 12h4l3 14h13l3-10H15"/><circle cx="18" cy="31" r="2" fill="#f2c14e"/><circle cx="28" cy="31" r="2" fill="#f2c14e"/></svg><span>StallMate admin</span></span><div class="row" id="account" hidden><button type="button" id="change-password">Change password</button><button type="button" id="sign-out">Sign out</button></div></header>
+<main class="wide">
+<section class="card" id="sign-in" hidden>
+  <h1 id="sign-in-title">Sign in</h1>
+  <form id="sign-in-form">
+    <label id="code-box" hidden>Setup code<input name="code" autocomplete="off"></label>
+    <label>Password<input name="password" type="password" required maxlength="200" autocomplete="current-password"></label>
+    <button class="primary">Continue</button>
+  </form>
+</section>
+<section id="shops" hidden>
+  <div class="tiles" id="totals"></div>
+  <div class="tabs" role="group" aria-label="Show" id="filters"></div>
+  <input type="search" id="find" placeholder="Find a shop, owner, email or phone" aria-label="Find a shop">
+  <div id="list"></div>
+  <p class="fine">This page shows who the shops are and their plans. Their sales stay with them.</p>
+</section>
+<p class="error" role="alert" id="problem" hidden></p>
+</main>
+<dialog id="ask"><form method="dialog"><h2></h2><div id="ask-fields"></div><p class="error" role="alert" hidden></p><div class="row end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div></form></dialog>
+</body>
+</html>

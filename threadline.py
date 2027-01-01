@@ -42,6 +42,7 @@ class ThreadlineSync:
         self.wake = threading.Event()
         self.stop = threading.Event()
         self.lock = threading.Lock()
+        self.thread = None
 
     def setting(self, db, key):
         row = db.execute("SELECT value FROM meta WHERE key=?", ("threadline_" + key,)).fetchone()
@@ -131,4 +132,6 @@ class ThreadlineSync:
             self.wake.clear()
 
     def start(self):
-        threading.Thread(target=self.run, daemon=True, name="threadline").start()
+        if not self.thread:
+            self.thread = threading.Thread(target=self.run, daemon=True, name="threadline")
+            self.thread.start()
