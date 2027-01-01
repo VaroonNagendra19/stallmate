@@ -257,7 +257,7 @@ sent to the customer.
 2. On your phone, open the POS over HTTPS, choose **Scan barcode**, and allow camera access.
 3. Aim at one barcode. A match adds one unit and closes the camera. Tap **Scan barcode**
    again to add another unit, up to the quantity available.
-4. Review the cart and total. Record payment and print the receipt from Checkout.
+4. Review the cart and total. Record the payment. Past receipts are under Today's sales.
 
 The scanner supports EAN-13, EAN-8, UPC-A, UPC-E, Code 128 and Code 39.
 If the camera is unavailable, type the barcode into Search and press Enter or
