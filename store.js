@@ -2,9 +2,13 @@
 // again whenever it turns out to be gone, instead of being kept for as long as the page is open.
 let connection;
 
+/** With many shops on one server each has its own page, /s/<code>/, and its own place on the device. */
+export const shopCode = /^\/s\/([a-z0-9-]+)\//.exec(globalThis.location?.pathname ?? '')?.[1];
+export const place = 'slowlife-stall-pos' + (shopCode ? ':' + shopCode : '');
+
 function connect() {
   connection ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open('slowlife-stall-pos', 1);
+    const request = indexedDB.open(place, 1);
     // After a long sleep some phones never answer at all.
     const timer = setTimeout(() => reject(new DOMException('No answer from the storage.', 'TimeoutError')), 5000);
     request.onupgradeneeded = () => request.result.createObjectStore('register');

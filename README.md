@@ -162,6 +162,17 @@ on each device. When Zoho is connected:
   stays on after a restart. Selling continues from the shared stock last read;
   sales wait and are sent after **Resume Zoho sync**, which also re-reads
   stock. **Move stock** is unavailable while paused.
+- **Invoices** are made once for the day, not for each customer. A stall list is invoiced when it is closed, one
+  invoice per day of sales with a payment for each payment method. Sales without a list are invoiced after midnight or with
+  **Invoice them now**. Under **Settings > Zoho invoices** the admin can choose an invoice for each bill instead. Customer
+  names and numbers stay in StallMate and never show on a shared invoice. Returns given before the invoice are left out of it.
+- **Office sale** is for customers who come to the office. It sells what is not on a stall list and makes an invoice for that
+  customer at once; the invoice number shows on the receipt.
+- **Stall lists** hold the stock taken to one stall as a **Sales Order** under the stall customer, from any Zoho location.
+  Admins and cashiers can make one, by typing or by scanning product labels, or use an open Sales Order made in Zoho.
+  Making a list reserves the stock; sales come off the list at once. **Close stall** cuts the order down to what
+  was sold, so the rest is free again, and invoices it. Sellers choose the list above the products; it also works
+  offline. A sale that arrives after closing is kept, marked and invoiced separately. Batch numbers are not sent to Zoho.
 - Refunds are **not** sent to Zoho automatically. They are listed under
   **Zoho sync → Refunds to enter in Zoho**: create the sales return and credit
   note in Zoho, then click **Entered in Zoho**.
@@ -244,9 +255,9 @@ a real event.
 
 ## Customer details (optional)
 
-Open **Customer details** in the bill to add a name, phone number or email. They
-appear on the receipt, in the admin's sales list and CSV export, and in the notes
-of the Zoho invoice. The invoice stays under the walk-in customer, and nothing is
+The bill has boxes above **Record sale** for the customer's name and contact number. They
+appear on the receipt, in the admin's sales list and CSV export, and, with an
+invoice for each bill, in the notes of the Zoho invoice. The invoice stays under the walk-in customer, and nothing is
 sent to the customer.
 
 ## Scan a barcode at checkout
@@ -300,3 +311,10 @@ multi-device allocation model before live use.
 
 ## Plans
 For a shop that buys StallMate, set `POS_PLAN` to `starter`, `growth` or `business`. What each opens is in `plans.py`. Without `POS_PLAN` everything is open.
+
+## Many shops on one server
+`python3 shops.py --folder <where>` runs StallMate for other businesses. New shops sign up at `/signup` and get their own address, `/s/<code>/`.
+Each has its own folder with its own ledger, Zoho connection and backups. A new shop waits until it is approved on the admin page, which answers
+only at the address in `STALLMATE_ADMIN_HOST`; `STALLMATE_SETUP_CODE` is asked once, to choose its password. Approving starts 15 free days with
+everything open. After them billing stops until a plan is set there, but sales already made on a phone still arrive and everything can be read.
+`plans.py` holds the plans. `deploy/shops.yml` runs it on the server.

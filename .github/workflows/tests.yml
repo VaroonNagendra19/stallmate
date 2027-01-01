@@ -20,4 +20,13 @@ jobs:
       - run: npm test
       - run: npm audit --audit-level=high
       - run: pip install playwright && playwright install --with-deps chromium
-      - run: python -W ignore -m unittest test_server test_zoho test_transfers test_search test_prefix test_hosting test_safety test_browser test_offline test_products test_threadline
+      - run: python -W ignore -m unittest test_server test_zoho test_transfers test_search test_prefix test_hosting test_safety test_stalls test_stalls_browser test_browser test_offline test_products test_plans test_threadline test_shops test_shops_browser
+        env:
+          POS_SCREENS: screens
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: screens
+          if-no-files-found: ignore
+          retention-days: 3

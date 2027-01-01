@@ -178,6 +178,24 @@ export function productsFromCsv(text) {
   return products;
 }
 
+/** The products of an open stall list on this device: what the server says is left, less sales not yet uploaded. */
+export function listProducts(list, pending = []) {
+  return nextCatalogue([], { products: list.products }, pending.filter(sale => sale.list === list.id));
+}
+
+/**
+ * Chooses which stock the register sells from: a stall list, or the location itself when no list is open.
+ * An office sale always sells from the location, whatever lists are open.
+ */
+export function useStock(state, choice) {
+  const lists = state.lists ?? [];
+  if (choice !== undefined) state.list = choice;
+  if (!lists.some(list => list.id === state.list)) state.list = undefined;
+  // With one list there is nothing to choose; with more, the seller has to say which.
+  if (!state.list && lists.length === 1) state.list = lists[0].id;
+  state.products = !lists.length || state.office ? state.mainProducts ?? state.products ?? [] : lists.find(list => list.id === state.list)?.products ?? [];
+}
+
 /** Adds up report rows by the given key, largest first. Each group keeps its rows. */
 export function totalItems(rows, key) {
   const groups = new Map();

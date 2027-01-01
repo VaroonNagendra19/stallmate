@@ -1,3 +1,4 @@
+import { useStock } from './register.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { addSale, addReturn, customerDetails, paise, productForBarcode, searchProducts, nextCatalogue, totalItems, billDiscount } from './register.js';
@@ -143,4 +144,28 @@ test('reads a product spreadsheet, and says which row is wrong', async () => {
   assert.throws(() => productsFromCsv('Name,SKU,Price,Barcode\nSoap,S1,1,8.90E+12'), /shortened by Excel/);
   assert.throws(() => productsFromCsv('Name,SKU,Price,Stock\nSoap,S1,1,2.5'), /whole number/);
   assert.throws(() => productsFromCsv('Name,SKU,Price\n'), /no products/);
+});
+
+test('a device moves to the first stall list, and asks when there are several', () => {
+  const list = id => ({ id, products: [{ sku: id, stock: 1 }] });
+  const state = { mainProducts: [{ sku: 'main', stock: 9 }], lists: [] };
+  const sku = () => state.products.map(product => product.sku).join();
+  useStock(state);
+  assert.equal(sku(), 'main');
+  state.lists = [list('a')];
+  useStock(state);
+  assert.deepEqual([state.list, sku()], ['a', 'a']);
+  state.office = true;
+  useStock(state);
+  assert.deepEqual([state.list, sku()], ['a', 'main']);
+  state.office = false;
+  useStock(state);
+  assert.equal(sku(), 'a');
+  state.lists = [];
+  useStock(state);
+  state.lists = [list('b'), list('c')];
+  useStock(state);
+  assert.deepEqual([state.list, sku()], [undefined, '']);
+  useStock(state, 'c');
+  assert.equal(sku(), 'c');
 });

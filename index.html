@@ -17,7 +17,9 @@
 <div class="layout">
   <nav id="sidebar" aria-label="POS sections" hidden>
     <button data-view="checkout" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h2l2 10h10l2-7H7M9.5 19.5h.01M16.5 19.5h.01"/></svg>Checkout</button>
+    <button data-view="office" aria-pressed="false" data-zoho hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V4h9v16.5M14 9h5v11.5M3 20.5h18M8 8h3M8 12h3M8 16h3"/></svg>Office sale</button>
     <button data-view="inventory" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/></svg>Stall stock</button>
+    <button data-view="stall-lists" aria-pressed="false" data-zoho hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9l1.5-5h13L20 9M4 9h16M4 9a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0A2.7 2.7 0 0 0 20 9M6 12.5V20h12v-7.5"/></svg>Stall lists</button>
     <button data-view="offline" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.6 4.2 4.2 0 0 1 17.5 18M12 11v8M9 16l3 3 3-3"/></svg>Prepare for offline</button>
     <button data-view="sales" aria-pressed="false" data-admin hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-6"/></svg>Admin dashboard</button>
     <button data-view="move-stock" aria-pressed="false" data-admin data-zoho data-transfers hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h14l-3-3M20 16H6l3 3"/></svg>Move stock</button>
@@ -59,6 +61,7 @@
     </div>
   </section>
   <p id="notice" role="status"></p>
+  <section id="standing" class="panel" role="status" hidden><div><strong></strong><p></p></div><button type="button" id="standing-again" hidden>Check again</button></section>
   <div id="register" hidden>
   <div id="connection" role="group" aria-label="Connection and sync">
     <span id="chip-server"></span><span id="chip-zoho"></span><button type="button" id="chip-offline"></button><button type="button" id="sync-status" aria-live="polite"></button><span id="chip-waiting"></span><button type="button" id="chip-attention"></button>
@@ -66,7 +69,9 @@
   </div>
   <section id="checkout" class="checkout">
     <div class="catalog">
-      <h2>Products</h2>
+      <h2 id="sell-title">Products</h2>
+      <p id="office-note" hidden>For customers who come to the office. These products are not from a stall list, and the invoice is made in Zoho straight away.</p>
+      <label id="sell-from" hidden><span>Selling from</span><select></select></label>
       <label for="search" class="unseen">Search by name, SKU or barcode</label>
       <div class="search-tools"><input id="search" type="search" placeholder="Name, SKU or barcode" autocomplete="off"><button id="scan-barcode" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M8 6v12M11 6v12M15 6v12M17.5 6v12M20 6v12"/></svg>Scan barcode</button><button id="scan-label" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5h4M16 5h4v3M20 16v3h-4M8 19H4v-3M8 10h8M8 14h5"/></svg>Scan label</button></div>
       <div id="refused" class="panel" role="alert" hidden><strong>These sales could not be uploaded</strong><p>They are saved only on this device. Try again, or show this to the admin.</p><div id="refused-list"></div></div>
@@ -85,17 +90,60 @@
       <div class="total"><strong>Total</strong><output id="total"></output></div>
       <fieldset class="payment"><legend>Payment</legend><label><input type="radio" name="payment" value="Cash" checked><span>Cash</span></label><label><input type="radio" name="payment" value="UPI"><span>UPI</span></label><label><input type="radio" name="payment" value="Card"><span>Card</span></label></fieldset>
       <label id="confirm-payment" hidden class="check"><input name="confirmed" type="checkbox"> I confirmed the payment</label>
-      <details id="customer-details">
-        <summary>Customer details (optional)</summary>
-        <div class="fields">
-          <label>Name<input name="customerName" maxlength="80" autocomplete="off"></label>
-          <label>Phone number<input name="customerPhone" type="tel" maxlength="25" autocomplete="off"></label>
-          <label>Email<input name="customerEmail" inputmode="email" autocapitalize="none" spellcheck="false" maxlength="120" autocomplete="off"></label>
-        </div>
-      </details>
-      <button type="submit" class="primary">Record sale</button>
+      <div id="customer-details">
+        <label>Customer name<input name="customerName" maxlength="80" autocomplete="off" placeholder="Optional"></label>
+        <label>Contact number<input name="customerPhone" type="tel" maxlength="25" autocomplete="off" placeholder="Optional"></label>
+      </div>
+      <button type="submit" class="primary" id="record-sale">Record sale</button>
     </form>
     <button type="button" id="view-bill" hidden><span id="view-bill-count"></span><strong id="view-bill-total"></strong><span>View bill</span></button>
+  </section>
+  <section id="stall-lists" hidden>
+    <h2>Stall lists</h2>
+    <p>A stall list is the stock you take to one stall. It is a Sales Order in Zoho, so that stock is kept aside. Sales come off the list, and when the stall is closed only what was sold is invoiced.</p>
+    <div class="banners">
+      <button type="button" class="banner" id="new-stall"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span><strong>New stall list</strong><small>Choose the products and how many you take</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" id="adopt-stall"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h9l3 3V20.5H6zM9 9h6M9 13h6M9 17h3"/></svg><span><strong>Use a Sales Order from Zoho</strong><small>For an order that is already made in Zoho</small></span><i aria-hidden="true">›</i></button>
+    </div>
+    <h3>Open now</h3>
+    <div id="open-stalls" class="stalls"></div>
+    <div id="no-list-sales" class="row" hidden><div><strong>Sales without a stall list</strong><small></small></div><button type="button">Invoice them now</button></div>
+    <h3>Closed</h3>
+    <div id="closed-stalls" class="stalls"></div>
+  </section>
+  <section id="stall-form" data-parent="stall-lists" hidden>
+    <button type="button" class="back" data-open="stall-lists">‹ Stall lists</button>
+    <h2 id="stall-form-title"></h2>
+    <form class="fields">
+      <div class="filters" id="stall-basics">
+        <label>Stall name<input name="name" maxlength="60" autocomplete="off" placeholder="Phoenix Mall, Sunday" required></label>
+        <label>Take stock from<select name="location"></select></label>
+        <label id="stall-copy">Start with<select name="copy"></select></label>
+      </div>
+      <div class="find-row"><label>Find a product<input name="search" type="search" placeholder="Name or SKU" autocomplete="off"></label><button type="button" id="scan-stall-label"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5h4M16 5h4v3M20 16v3h-4M8 19H4v-3M8 10h8M8 14h5"/></svg>Scan label</button></div>
+      <div class="table-wrap"><table class="stall-table"><thead><tr><th>Product</th><th>Free there</th><th>Take</th></tr></thead><tbody></tbody></table></div>
+      <div class="sticky-actions"><p role="status"></p><button type="submit" class="primary"></button></div>
+      <p class="problem" role="alert"></p>
+    </form>
+  </section>
+  <section id="stall-orders" data-parent="stall-lists" hidden>
+    <button type="button" class="back" data-open="stall-lists">‹ Stall lists</button>
+    <h2>Use a Sales Order from Zoho</h2>
+    <p>These are the open Sales Orders of your stall customer. All products on the order must be products that StallMate sells, from one location.</p>
+    <div id="stall-order-list"></div>
+  </section>
+  <section id="stall-detail" data-parent="stall-lists" hidden>
+    <button type="button" class="back" data-open="stall-lists">‹ Stall lists</button>
+    <h2 id="stall-title"></h2>
+    <p id="stall-about"></p>
+    <div id="stall-message"></div>
+    <div id="stall-summary" class="summary"></div>
+    <form class="fields">
+      <p id="close-help" hidden>Count what is left on the table and correct any number that differs. Products that are missing are not invoiced; they are noted here.</p>
+      <div class="table-wrap"><table class="stall-table"><thead></thead><tbody></tbody></table></div>
+      <div id="stall-devices"></div>
+      <div class="controls" id="stall-buttons"></div>
+    </form>
   </section>
   <section id="offline" hidden>
     <h2>Prepare for offline</h2>
@@ -155,7 +203,7 @@
   </section>
   <section id="zoho-sync" hidden>
     <h2>Zoho sync</h2>
-    <p>Each stall sale becomes a paid invoice for the stall location in Zoho.</p>
+    <p>Stall sales become paid invoices in Zoho: one for the whole day at a stall, or one for each bill if you choose that under Settings.</p>
     <div id="zoho-summary" class="summary"></div>
     <div class="row"><small id="zoho-catalog"></small><span class="controls"><button type="button" id="refresh-zoho-sync">Refresh</button><button type="button" id="pause-zoho" hidden>Pause Zoho sync</button></span></div>
     <h3>Needs attention</h3>
@@ -202,6 +250,7 @@
       <button type="button" class="banner" data-open="cashiers"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20a7.5 7.5 0 0 1 15 0"/></svg><span><strong>Cashiers</strong><small>Add cashiers, reset passwords, turn accounts off</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="password-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z"/></svg><span><strong>Admin password</strong><small>Change your own password</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="discount-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18L18 6"/><circle cx="7.5" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/></svg><span><strong>Cashier discount limit</strong><small id="discount-banner"></small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="invoice-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h12v17l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg><span><strong>Zoho invoices</strong><small id="invoice-banner"></small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" id="download-backup"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg><span><strong>Download a backup</strong><small>Save a copy of all sales away from the server</small></span><i aria-hidden="true">›</i></button>
     </div>
   </section>
@@ -256,6 +305,16 @@
     <form id="discount-form" class="fields">
       <label>Largest discount a cashier can give (% of the bill, or of an item)<input name="maxDiscount" type="number" min="0" max="100" step="1" required></label>
       <p>100 means no limit. Admins are not limited.</p>
+      <button type="submit" class="primary">Save</button>
+    </form>
+  </section>
+  <section id="invoice-settings" class="panel settings" data-parent="settings" hidden>
+    <button type="button" class="back" data-open="settings">‹ Settings</button>
+    <h2>Zoho invoices</h2>
+    <form id="invoice-form" class="fields">
+      <label class="check"><input type="radio" name="invoicePer" value="day"> <span><strong>One invoice for the day</strong><small>Made when the stall is closed. Sales without a stall list are invoiced after midnight, or when you press Invoice them now.</small></span></label>
+      <label class="check"><input type="radio" name="invoicePer" value="bill"> <span><strong>One invoice for each bill</strong><small>On a stall list they are made when the stall is closed, and bills under ₹200 share one. Without a list each is made at once.</small></span></label>
+      <p>Ask your accountant which one you need. GST rules let only bills under ₹200 share an invoice, for customers without a GST number who do not ask for one.</p>
       <button type="submit" class="primary">Save</button>
     </form>
   </section>

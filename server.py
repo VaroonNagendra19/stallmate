@@ -35,7 +35,7 @@ STATIC = {
     "/": "index.html", "/index.html": "index.html", "/app.js": "app.js",
     "/register.js": "register.js", "/store.js": "store.js", "/scanner.js": "scanner.js",
     "/style.css": "style.css", "/sw.js": "sw.js",
-    "/label.js": "label.js",
+    "/label.js": "label.js", "/stalls.js": "stalls.js",
     **{f"/fonts/poppins-{weight}.woff2": f"fonts/poppins-{weight}.woff2" for weight in (400, 500, 600)},
     **{f"/{path}": path for path in (
         "node_modules/tesseract.js/dist/tesseract.esm.min.js", "node_modules/tesseract.js/dist/worker.min.js",
@@ -126,6 +126,10 @@ def normalized_sale(body):
         "payment": body["payment"], "items": items, "subtotal": subtotal, "discount": discount,
         "total": subtotal - discount, "returns": [],
     }
+    if body.get("list"):  # sold from the stock of a stall list
+        sale["list"] = uuid(body["list"])
+    elif body.get("office") is True:  # a customer at the office: invoiced at once, never with the day's other sales
+        sale["office"] = True
     # Optional. The register checks the format; here only the shape matters, so a queued sale is never stuck.
     if body.get("customer"):
         require(isinstance(body["customer"], dict))
@@ -152,6 +156,9 @@ class Ledger:
                 CREATE INDEX IF NOT EXISTS refunds_day ON refunds(day);
                 CREATE INDEX IF NOT EXISTS refunds_sale ON refunds(sale_id);
                 CREATE INDEX IF NOT EXISTS sales_device ON sales(device);
+                CREATE TABLE IF NOT EXISTS stall_sales (sale_id TEXT PRIMARY KEY, list_id TEXT NOT NULL, late INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS stall_sales_list ON stall_sales(list_id);
+                CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, list_id TEXT, waiting INTEGER NOT NULL, seen REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS cashiers (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
                     salt BLOB NOT NULL, digest BLOB NOT NULL, active INTEGER NOT NULL DEFAULT 1
@@ -204,6 +211,16 @@ class Ledger:
         with self.connect() as db:
             row = db.execute("SELECT value FROM meta WHERE key='max_discount'").fetchone()
         return int(row[0]) if row else 100
+
+    def invoice_per(self):
+        """"day": one Zoho invoice for a day at a stall. "bill": one for each bill."""
+        with self.connect() as db:
+            row = db.execute("SELECT value FROM meta WHERE key='invoice_per'").fetchone()
+        return row[0] if row else "day"
+
+    def set_invoice_per(self, choice):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('invoice_per', ?)", (choice,))
 
     def set_max_discount(self, percent):
         with self.connect() as db:
@@ -324,8 +341,23 @@ class Ledger:
             ))
         return credentials
 
-    def add(self, sale, *, own_stock=False):
-        """Record a sale. With own_stock its units leave the shared products, in the same step and only once."""
+    def seen(self, device, name, list_id, waiting):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO devices VALUES (?, ?, ?, ?, ?)", (device, name, list_id, waiting, time.time()))
+
+    def devices(self, list_id):
+        """The phones that sell from a stall list: who uses them, when they last answered and what they still hold."""
+        with self.connect() as db:
+            rows = db.execute("""
+                SELECT d.name, d.waiting, d.seen, d.list_id=? FROM devices d WHERE d.list_id=? OR d.id IN (
+                    SELECT s.device FROM stall_sales l JOIN sales s ON s.id = l.sale_id WHERE l.list_id=?) ORDER BY d.seen DESC
+            """, (list_id, list_id, list_id)).fetchall()
+        return [{"name": name, "waiting": waiting, "minutes": int((time.time() - seen) // 60), "selling": bool(selling)} for name, waiting, seen, selling in rows]
+
+    def add(self, sale, late=False, *, own_stock=False):
+        """Keep a sale. "late" is one from a stall list that was closed before it arrived.
+
+        With own_stock its units leave the shared products, in the same step and only once."""
         payload = json.dumps(sale)
         with self.connect() as db:
             added = db.execute("INSERT OR IGNORE INTO sales VALUES (?, ?, ?, ?)", (
@@ -336,6 +368,8 @@ class Ledger:
                 for line in sale["items"]:
                     db.execute("UPDATE products SET stock=stock-? WHERE sku=? AND added<=?", (line["quantity"], line["sku"], sale["time"]))
             existing, = db.execute("SELECT payload FROM sales WHERE id=?", (sale["id"],)).fetchone()
+            if sale.get("list"):
+                db.execute("INSERT OR IGNORE INTO stall_sales VALUES (?, ?, ?)", (sale["id"], sale["list"], int(late)))
             # A queued sale can be re-sent after another cashier signs in, so compare without what the server added.
             added = ("cashier", "uploadedBy", "flags", "deviceTime")
             unstamped = lambda record: {**{key: value for key, value in record.items() if key not in added},
@@ -668,7 +702,10 @@ class Handler(BaseHTTPRequestHandler):
                 config.setdefault("item_name_prefix", "")  # another shop: every item, not only names starting with TSLC
             moved = connector.moves(config)
             with self.shop.connecting:
-                waiting = self.shop.zoho.summary()["waiting"] if self.shop.zoho else 0
+                if moved and self.shop.zoho and self.shop.zoho.lists.all("making", "open", "closing"):
+                    raise ClientError(409, "Close the open stall lists first. They belong to the organisation and location in use now.")
+                summary = self.shop.zoho.summary() if self.shop.zoho else {"waiting": 0, "held": 0}
+                waiting = summary["waiting"] + summary["held"]
                 if moved and waiting and body.get("leaveWaiting") is not True:
                     raise ClientError(409, f"{waiting} sale(s) have not reached Zoho yet. If you change the organisation or location now, "
                                       "they will not be sent; they will be listed for you to enter by hand.", "waiting")
@@ -756,7 +793,7 @@ class Handler(BaseHTTPRequestHandler):
             sale["uploadedBy"] = user["name"]
         return sale
 
-    def sale_problems(self, sale, user):
+    def sale_problems(self, sale, user, stall_list=None):
         """What does not fit this sale, as (reason for the seller, note for the admin)."""
         problems = []
         limit = self.shop.ledger.max_discount()
@@ -772,13 +809,14 @@ class Handler(BaseHTTPRequestHandler):
             return problems + self.own_stock_problems(sale)
         stall = str(sync.config["location_id"])
         known = {product["zoho"]: product for product in sync.catalog(everything=True)}
+        listed = {row["zoho"]: row["left"] for row in sync.lists.figures(stall_list)} if stall_list else None
         for line in sale["items"]:
             product = known.get(line.get("zoho"))
             if not product:
                 problems.append((f"{line['name']} is not in the POS's copy of Zoho.", f"{line['name']} was not in Zoho's list"))
                 continue
             location = line.get("location") or stall
-            left = product["stock"] if location == stall else product["locations"].get(location, 0)
+            left = listed.get(product["zoho"], 0) if stall_list else product["stock"] if location == stall else product["locations"].get(location, 0)
             if line["quantity"] > left:
                 problems.append((f"Only {left} of {product['name']} left. Another device may have sold it. Change the bill.",
                                  f"Sold {line['quantity']} of {product['name']} with {left} in stock"))
@@ -844,14 +882,24 @@ class Handler(BaseHTTPRequestHandler):
         if sale["cashier"]["id"] == "admin" and user["role"] != "admin":
             flags.append(f"Credited to Admin but uploaded by {user['name']}")
         with self.shop.selling:
+            late, stall_list = False, None
+            if sale.get("list"):
+                stall_list = self.shop.zoho and self.shop.zoho.lists.get(sale["list"])
+                late = not stall_list or stall_list["state"] not in ("open", "making")
+                if stall_list:
+                    for line in sale["items"]:
+                        line["location"] = stall_list["location"]
             if not self.shop.ledger.has_sale(sale["id"]):
-                problems = self.sale_problems(sale, user)
+                problems = self.sale_problems(sale, user, None if late else stall_list)
+                if late:
+                    problems.insert(0, ("This stall list is closed. Choose what you are selling from, above the products.",
+                                        "Came in after its stall list was closed, so it is invoiced separately"))
                 if problems and body.get("check") is True:
                     raise ClientError(409, " ".join(reason for reason, _ in problems), "review")
                 flags += [note for _, note in problems]
             if flags:
                 sale["flags"] = flags
-            self.shop.ledger.add(sale, own_stock=not self.shop.zoho)
+            self.shop.ledger.add(sale, late, own_stock=not self.shop.zoho)
         if self.shop.zoho:
             self.shop.zoho.wake.set()
         self.shop.threadline.wake.set()
@@ -879,6 +927,7 @@ class Handler(BaseHTTPRequestHandler):
                 LEFT JOIN zoho_sales z ON z.sale_id = s.id
                 WHERE r.id NOT IN (SELECT refund_id FROM zoho_refunds_entered) ORDER BY r.rowid DESC LIMIT 100
             """).fetchall()
+        settled = self.shop.zoho.lists.settled_refunds()
         report["problems"] = [
             {"saleId": sale["id"], "time": sale["time"], "total": sale["total"], "state": state, "message": message,
              "invoice": number, "cashier": sale.get("cashier", {}).get("name", "Unassigned")}
@@ -888,7 +937,7 @@ class Handler(BaseHTTPRequestHandler):
             {"id": refund["id"], "time": refund["time"], "total": refund["total"], "restock": refund["restock"],
              "invoice": number, "items": refund["items"], "saleId": sale["id"]}
             for refund, sale, number in ((json.loads(r), json.loads(p), n) for r, p, n in refunds)
-            if sale["time"] >= since
+            if sale["time"] >= since and refund["id"] not in settled
         ]
         return report
 
@@ -921,6 +970,82 @@ class Handler(BaseHTTPRequestHandler):
                 raise ClientError(400, str(error))
         else:
             raise ClientError(400, "Unknown Zoho action.")
+        self.reply({})
+
+    def stall_report(self, user):
+        sync = self.shop.zoho
+        try:
+            names = sync.location_names()
+        except zoho.ZohoError:
+            names = sync.saved_location_names()
+        stall = str(sync.config["location_id"])
+        lists = [{**sync.lists.report(entry), "devices": self.shop.ledger.devices(entry["id"]) if entry["state"] == "open" else []}
+                 for entry in sync.lists.all("making", "open", "closing") + sync.lists.all("closed", limit=30)]
+        held = sync.lists.held()
+        money = {"held": {"bills": len(held), "amount": sum(sale["total"] for sale in held)}}
+        if user["role"] != "admin":
+            money = {}
+            for entry in lists:  # takings are for the admin
+                entry.pop("amount")
+        self.reply({
+            "stall": stall, "locations": [{"id": key, "name": name} for key, name in names.items()] or [{"id": stall, "name": "Stall"}],
+            "items": [{key: item[key] for key in ("zoho", "name", "sku", "price", "locations")} for item in sync.catalog(everything=True)],
+            "stockRead": sync.status["catalog"], "paused": sync.paused, "lists": lists, **money,
+        })
+
+    def stall_action(self, body, user):
+        sync = self.shop.zoho
+        action, list_id = body.get("action"), body.get("id")
+        # Cashiers can take stock to a stall and close it. Changing a list stays with the admin.
+        if user["role"] != "admin" and action not in ("orders", "create", "adopt", "make", "close", "retry"):
+            raise ClientError(403, "Sign in as admin to do this.")
+
+        def name():
+            value = " ".join(body["name"].split()) if isinstance(body.get("name"), str) else ""
+            require(0 < len(value) <= 60, "Give the stall a name of up to 60 characters.")
+            return value
+
+        def quantities(key, least):
+            lines = body.get(key)
+            require(isinstance(lines, dict) and len(lines) <= 200, "Add at least one product.")
+            for item, quantity in lines.items():
+                require(item.isdigit() and len(item) <= 30, "Invalid product.")
+                require(integer(quantity, 100_000) and quantity >= least, "Enter whole numbers.")
+            return lines
+        try:
+            if action == "orders":
+                return self.reply({"orders": sync.lists.zoho_orders()})
+            if action == "end-day":
+                sync.lists.end_day()
+                return self.reply({})
+            uuid(list_id)
+            if action == "create":
+                location, wanted = body.get("location"), quantities("lines", 1)
+                require(isinstance(location, str) and location.isdigit() and len(location) <= 30, "Choose where the stock comes from.")
+                require(wanted, "Add at least one product.")
+                sync.lists.create(list_id, name(), location, wanted, user["name"])
+            elif action == "adopt":
+                require(isinstance(body.get("order"), str) and body["order"].isdigit(), "Choose an order.")
+                sync.lists.adopt(list_id, body["order"], name(), user["name"])
+            elif action == "make":
+                with sync.transfer_lock:
+                    sync.lists.make(list_id)
+            elif action == "remove":
+                sync.lists.remove(list_id)
+            elif action == "change":
+                wanted = quantities("lines", 0)
+                # No sale may slip in between the check and the change.
+                with self.shop.selling:
+                    sync.lists.change(list_id, wanted)
+            elif action == "close":
+                with self.shop.selling:
+                    sync.lists.close(list_id, quantities("counted", 0), user["name"])
+            elif action == "retry":
+                sync.lists.retry(list_id)
+            else:
+                raise ClientError(400, "Unknown action.")
+        except zoho.ZohoError as error:
+            raise ClientError(502 if error.retry else 400, str(error))
         self.reply({})
 
     def transfer_options(self):
@@ -1022,8 +1147,13 @@ class Handler(BaseHTTPRequestHandler):
             sales = self.shop.ledger.history(day)
             if self.shop.zoho:
                 statuses = self.shop.zoho.statuses([sale["id"] for sale in sales])
+                with self.shop.ledger.connect() as db:
+                    listed = {row[0] for row in db.execute("SELECT sale_id FROM stall_sales WHERE late=0")}
+                held = {sale["id"] for sale in self.shop.zoho.lists.held()}
                 for sale in sales:
-                    sale["zoho"] = statuses.get(sale["id"])
+                    sale["zoho"] = statuses.get(sale["id"]) or ({"state": "listed"} if sale["id"] in listed else None)
+                    if sale["id"] in held and (sale["zoho"] or {}).get("state") in (None, "pending"):
+                        sale["zoho"] = {"state": "day"}
             return self.reply(sales)
         if action == ("POST", "/api/sales"):
             return self.record_sale(self.read_body(), user)
@@ -1036,10 +1166,20 @@ class Handler(BaseHTTPRequestHandler):
                 require(isinstance(name, str) and 0 < len(" ".join(name.split())) <= 60, "Enter the shop's name, up to 60 letters.")
                 self.shop.ledger.set_business(" ".join(name.split()))
                 return self.reply({})
+            if "invoicePer" in body:
+                require(body["invoicePer"] in ("day", "bill"))
+                self.shop.ledger.set_invoice_per(body["invoicePer"])
+                if self.shop.zoho:
+                    self.shop.zoho.wake.set()
+                return self.reply({})
             percent = body.get("maxDiscount")
             require(integer(percent, 100), "Enter a whole number from 0 to 100.")
             self.shop.ledger.set_max_discount(percent)
             return self.reply({})
+        if action == ("GET", "/api/invoice"):
+            sale_id = uuid(parse_qs(url.query).get("sale", [""])[0])
+            found = self.shop.zoho.statuses([sale_id]).get(sale_id, {}) if self.shop.zoho else {}
+            return self.reply({"state": found.get("state"), "invoice": found.get("invoice"), "paused": bool(self.shop.zoho and self.shop.zoho.paused)})
         if action == ("GET", "/api/catalog"):
             limit = {"maxDiscount": self.shop.ledger.max_discount(), **self.shop.ledger.business()}
             if not self.shop.zoho:
@@ -1047,11 +1187,18 @@ class Handler(BaseHTTPRequestHandler):
                 own = self.shop.ledger.products()
                 return self.reply({"source": "shared", "products": own, **limit} if own or self.shop.ledger.listed() else {"source": "manual", **limit})
             health = self.shop.zoho.health()
+            query = {key: values[0] for key, values in parse_qs(url.query).items()}
+            if query.get("device"):
+                waiting = query.get("waiting", "0")
+                require(waiting.isdigit() and len(waiting) <= 6)
+                self.shop.ledger.seen(uuid(query["device"]), user["name"], query.get("list") and uuid(query["list"]), int(waiting))
             if role == "admin":
                 limit["attention"] = health["attention"]
+                limit["invoicePer"] = self.shop.ledger.invoice_per()
             # "products" is what the stall can sell now; "everything" lets a device recognise the rest offline.
             return self.reply({"source": "zoho", "transfers": self.shop.zoho.can_transfer, "products": self.shop.zoho.catalog(),
-                               "everything": self.shop.zoho.offline_catalog(), "zoho": health, **limit})
+                               "everything": self.shop.zoho.offline_catalog(), "zoho": health,
+                               "lists": self.shop.zoho.lists.for_sale(), **limit})
         if action == ("GET", "/api/threadline"):
             return self.reply(self.shop.threadline.status())
         if action == ("POST", "/api/threadline"):
@@ -1084,6 +1231,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({**(connector.describe() if connector else {"connected": bool(self.shop.zoho)}), "available": bool(connector)})
         if action == ("POST", "/api/zoho/connection"):
             return self.zoho_connection(self.read_body())
+        if url.path == "/api/stalls" and self.command in ("GET", "POST"):
+            if not self.shop.zoho:
+                raise ClientError(400, "Zoho is not connected.")
+            return self.stall_report(user) if self.command == "GET" else self.stall_action(self.read_body(), user)
         if action == ("GET", "/api/transfers"):
             return self.transfer_options()
         if action == ("POST", "/api/transfers"):
@@ -1098,7 +1249,9 @@ class Handler(BaseHTTPRequestHandler):
             require((last - first).days <= 366, "Choose at most one year.")
             return self.reply(self.shop.ledger.items_sold(first.isoformat(), last.isoformat()))
         if action == ("POST", "/api/refunds"):
-            self.shop.ledger.refund(self.read_body(), own_stock=not self.shop.zoho)
+            body = self.read_body()
+            with self.shop.selling:  # a stall list is closed with the returns given until then
+                self.shop.ledger.refund(body, own_stock=not self.shop.zoho)
             return self.reply({})
         if action == ("GET", "/api/restocks"):
             device = uuid(parse_qs(url.query).get("device", [""])[0])

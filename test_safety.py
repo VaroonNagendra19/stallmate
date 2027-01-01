@@ -15,7 +15,7 @@ from test_hosting import HostedCase
 from test_zoho import MAIN, STALL
 
 
-class SafetyTest(HostedCase):
+class SafetyCase(HostedCase):
     def setUp(self):
         super().setUp()
         self.first_setup()
@@ -44,6 +44,8 @@ class SafetyTest(HostedCase):
     def stock(self):
         return next((p["stock"] for p in self.sync.catalog() if p["sku"] == "PEP10"), 0)
 
+
+class SafetyTest(SafetyCase):
     # ---- stock -----------------------------------------------------------------------------
 
     def test_two_devices_cannot_both_sell_the_last_units(self):
@@ -348,6 +350,38 @@ class SafetyTest(HostedCase):
         start = time.perf_counter()
         self.assertEqual(self.stock(), 12)
         self.assertLess(time.perf_counter() - start, 0.5)
+
+
+class DayInvoiceSafetyTest(SafetyCase):
+    """An outage and a change of location while sales wait for their day's invoice."""
+    invoice_per = "day"
+    test_changing_location_keeps_unsent_sales = SafetyTest.test_changing_location_keeps_unsent_sales
+
+    def test_long_outage_ends_in_one_invoice(self):
+        self.link()
+        self.sync.finish()
+        self.sync.stop.clear()
+        working = self.sync.client.call
+
+        def down(*args, **kwargs):
+            raise zoho.ZohoError("Zoho unreachable", unreachable=True)
+        self.sync.client.call = down
+        for _ in range(3):
+            self.sell(self.sale())
+        self.sync.lists.end_day()
+        for _ in range(8):
+            with self.ledger.connect() as db:
+                db.execute("UPDATE group_invoices SET next_try=0")
+            self.sync.post_pending()
+        self.assertEqual(self.request("GET", "/api/zoho")[1]["attention"], 1)
+        self.assertEqual(self.request("GET", "/api/zoho")[1]["waiting"], 3)
+        self.sync.client.call = working
+        with self.ledger.connect() as db:
+            self.assertLessEqual(db.execute("SELECT next_try FROM group_invoices").fetchone()[0] - time.time(), zoho.RETRY_LIMIT)
+            db.execute("UPDATE group_invoices SET next_try=0")
+        self.sync.post_pending()
+        report = self.request("GET", "/api/zoho")[1]
+        self.assertEqual((len(self.fake.invoices), report["attention"], report["waiting"], report["posted"]), (1, 0, 0, 3))
 
 
 if __name__ == "__main__":

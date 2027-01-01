@@ -20,6 +20,8 @@ CODE = "one-time-setup-code"
 
 
 class HostedCase(unittest.TestCase):
+    invoice_per = "bill"
+
     """A hosted POS with a pretend Zoho."""
 
     def setUp(self):
@@ -35,6 +37,7 @@ class HostedCase(unittest.TestCase):
         self.config = self.folder / "zoho.json"
         self.ledger = Ledger(self.folder / "ledger.sqlite3")
         self.ledger.keep_tslc()
+        self.ledger.set_invoice_per(self.invoice_per)
         self.server = POSServer(0, self.ledger, setup_code=CODE, zoho_config=self.config)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)

@@ -173,8 +173,9 @@ button.chip{text-decoration:underline;text-decoration-color:var(--edge);text-und
 .payment :checked+span{background:var(--leaf);border-color:var(--leaf);color:#fff}
 .payment :focus-visible+span{outline:3px solid var(--sun);outline-offset:2px}
 #bill .primary{min-height:3.25rem;font-size:1.05rem;font-weight:600}
-#customer-details summary{display:flex;align-items:center;min-height:2.4rem;cursor:pointer;font-size:.92rem;font-weight:500;color:var(--leaf)}
-#customer-details summary::before{content:'+';width:1.3rem;font-size:1.25rem}
+#customer-details{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
+#customer-details label{font-size:.85rem;gap:.2rem;min-width:0}
+#customer-details input{min-height:2.5rem;width:100%;min-width:0}
 #customer-details[open] summary::before{content:'−'}
 #customer-details summary::-webkit-details-marker{display:none}
 #customer-details .fields{padding:.4rem 0;gap:.75rem}
@@ -256,6 +257,37 @@ tbody tr:last-child td{border-bottom:0}
 #transfer-error{color:var(--alert)}
 #transfer-summary:empty,#transfer-error:empty,#password-result:empty,#cashier-password-error:empty{display:none}
 
+/* Stall lists */
+#sell-from{grid-template-columns:auto minmax(0,22rem);align-items:center;gap:.75rem;padding:.6rem .9rem;border-radius:var(--radius);background:var(--sprout);color:var(--leaf);font-size:.95rem}
+#sell-from select{font-weight:500}
+.find-row{display:flex;flex-wrap:wrap;align-items:end;gap:.75rem}
+.find-row label{flex:1 1 14rem;max-width:26rem}
+#invoice-form .check{align-items:flex-start}
+#invoice-form .check small{display:block;font-weight:400}
+#no-list-sales small{display:block}
+.pick{display:grid;grid-template-columns:minmax(0,1fr) 5.5rem auto;gap:.6rem;align-items:center;padding:.75rem 0;border-top:1px solid var(--ground)}
+.pick small{display:block}
+.pick input{width:100%;text-align:right}
+.stalls{display:grid;gap:.75rem}
+.stall{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.6rem 1rem;align-items:center;width:100%;padding:1rem 1.25rem;border-radius:var(--radius);text-align:left;white-space:normal;font-weight:400}
+.stall strong,.stall small{display:block}
+.stall strong{font-size:1.05rem}
+.stall .left{text-align:right}
+.stall .left strong{font-size:1.25rem}
+.bar{grid-column:1/-1;height:.5rem;border-radius:99px;background:var(--ground);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:99px;background:var(--leaf)}
+.stall-table input{width:6rem;text-align:right}
+.stall-table td small{display:block}
+.stall-table td:first-child{white-space:normal}
+.stall-table .chosen td{background:var(--sprout)}
+.sticky-actions{position:sticky;bottom:0;z-index:5;display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.75rem 0;background:var(--ground)}
+.problem,.warning{color:var(--alert)}
+.problem:empty,#stall-devices:empty,#stall-message:empty{display:none}
+.note{padding:.8rem 1rem;border-radius:10px;background:#fbeabb}
+.note.bad{background:#fbe3df;color:var(--alert)}
+.note+.note{margin-top:.5rem}
+#stall-buttons .primary,.sticky-actions .primary{min-height:3rem;padding-inline:1.5rem}
+
 /* Dialogs */
 dialog{width:min(30rem,calc(100% - 2rem));max-height:calc(100dvh - 2rem);padding:1.5rem;border:0;border-radius:18px;color:var(--ink);box-shadow:0 20px 60px #12362a66}
 dialog::backdrop{background:#0d241bb3}
@@ -328,6 +360,10 @@ html.phone-desktop .checkout{grid-template-columns:minmax(0,1fr) 20rem}
   #menu span{display:none}
   #transfer-table th,#transfer-table td{padding:.6rem .5rem}
   #transfer-table input{width:4.2rem;padding:0 .5rem}
+  .stall-table th,.stall-table td{padding:.6rem .5rem}
+  .stall-table input{width:4.4rem;padding:0 .5rem}
+  .counting .stall-table :is(th,td):nth-child(2){display:none}
+  #sell-from{padding:.5rem .75rem}
   .products{grid-template-columns:1fr 1fr;gap:.6rem}
 }
 @media(prefers-reduced-motion:reduce){nav{transition:none}}
@@ -338,3 +374,7 @@ html.phone-desktop .checkout{grid-template-columns:minmax(0,1fr) 20rem}
   dialog::backdrop{display:none}
   dialog,small,.fine{color:#000;border-radius:0}
 }
+#standing{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.6rem 1.25rem;margin-bottom:1.1rem;padding:.8rem 1.1rem;background:#fdf3d8;border-color:#ecd9a0}
+#standing[hidden]{display:none}
+#standing p{margin:.15rem 0 0}
+#standing.ended,#standing.paused{background:#fbeae7;border-color:#eec3bb}

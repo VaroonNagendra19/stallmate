@@ -323,9 +323,10 @@ class ShopsHandler(Handler):
             super().zoho_connection(body)
 
     def answer(self, url):
-        super().answer(url)
-        if (self.command, url.path) == ("POST", "/api/threadline") and self.shop.threadline.status()["connected"]:
+        # With many shops, only those that use Threadline have a worker for it.
+        if (self.command, url.path) == ("POST", "/api/threadline") and not plans.missing(self.shop.plan, "threadline"):
             self.shop.threadline.start()
+        super().answer(url)
 
     # ---- the front: open a shop, sign up, a new password ----
 
