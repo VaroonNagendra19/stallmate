@@ -126,6 +126,8 @@ def normalized_sale(body):
     }
     if body.get("list"):  # sold from the stock of a stall list
         sale["list"] = uuid(body["list"])
+    elif body.get("office") is True:  # a customer at the office: invoiced at once, never with the day's other sales
+        sale["office"] = True
     # Optional. The register checks the format; here only the shape matters, so a queued sale is never stuck.
     if body.get("customer"):
         require(isinstance(body["customer"], dict))
@@ -799,8 +801,7 @@ class Handler(BaseHTTPRequestHandler):
         if user["role"] != "admin":
             money = {}
             for entry in lists:  # takings are for the admin
-                for key in ("amount", "attention", "devices"):
-                    entry.pop(key)
+                entry.pop("amount")
         self.reply({
             "stall": stall, "locations": [{"id": key, "name": name} for key, name in names.items()] or [{"id": stall, "name": "Stall"}],
             "items": [{key: item[key] for key in ("zoho", "name", "sku", "price", "locations")} for item in sync.catalog(everything=True)],
@@ -810,8 +811,8 @@ class Handler(BaseHTTPRequestHandler):
     def stall_action(self, body, user):
         sync = self.server.zoho
         action, list_id = body.get("action"), body.get("id")
-        # Cashiers can take stock to a stall. Changing, closing and invoicing stay with the admin.
-        if user["role"] != "admin" and action not in ("orders", "create", "adopt", "make"):
+        # Cashiers can take stock to a stall and close it. Changing a list stays with the admin.
+        if user["role"] != "admin" and action not in ("orders", "create", "adopt", "make", "close", "retry"):
             raise ClientError(403, "Sign in as admin to do this.")
 
         def name():
@@ -976,6 +977,10 @@ class Handler(BaseHTTPRequestHandler):
             require(integer(percent, 100), "Enter a whole number from 0 to 100.")
             self.server.ledger.set_max_discount(percent)
             return self.reply({})
+        if action == ("GET", "/api/invoice"):
+            sale_id = uuid(parse_qs(url.query).get("sale", [""])[0])
+            found = self.server.zoho.statuses([sale_id]).get(sale_id, {}) if self.server.zoho else {}
+            return self.reply({"state": found.get("state"), "invoice": found.get("invoice"), "paused": bool(self.server.zoho and self.server.zoho.paused)})
         if action == ("GET", "/api/catalog"):
             limit = {"maxDiscount": self.server.ledger.max_discount()}
             if not self.server.zoho:

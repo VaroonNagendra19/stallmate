@@ -455,7 +455,7 @@ class BrowserTest(BrowserCase):
                 for n in range(8):
                     self.add(page, f"Shampoo {n}")
                 self.assertEqual(page.evaluate("document.documentElement.classList.contains('phone-desktop')"), name == "phone desktop site")
-                for view in ("checkout", "inventory", "offline", "stall-lists", "sales", "items-report", "move-stock", "zoho-sync", "settings", "cashiers", "discount-settings", "invoice-settings", "zoho-connect"):
+                for view in ("office", "checkout", "inventory", "offline", "stall-lists", "sales", "items-report", "move-stock", "zoho-sync", "settings", "cashiers", "discount-settings", "invoice-settings", "zoho-connect"):
                     page.evaluate("view => document.querySelector(`nav [data-view=${view}], [data-open=${view}]`).click()", view)
                     page.wait_for_timeout(250)
                     self.assertEqual(page.evaluate(wide), [], view)

@@ -495,10 +495,10 @@ class StallLists:
     # ---- sales made without a stall list ------------------------------------------------------
 
     def held(self):
-        """Sales without a list that wait for the end of their day."""
+        """Sales without a list that wait for the end of their day. Office sales never do."""
         if self.ledger.invoice_per() != "day":
             return []
-        return self.sync.queue(unsent=True)
+        return [sale for sale in self.sync.queue(unsent=True) if not sale.get("office")]
 
     def end_day(self):
         """Invoices today's sales now instead of after midnight."""

@@ -223,14 +223,36 @@ class StallListTest(ZohoServerTest):
         self.request("GET", f"/api/catalog?device={device}&waiting=3&list={stall}", self.cashier)
         self.assertEqual(self.report(stall)["devices"], [{"name": "Asha", "waiting": 3, "minutes": 0, "selling": True}])
 
-    def test_cashiers_can_make_lists_but_not_change_or_close_them(self):
+    def test_cashiers_can_make_and_close_lists_but_not_change_them(self):
         stall = str(uuid4())
         self.assertEqual(self.act("create", cookie=self.cashier, id=stall, name="Mall", location=STALL, lines={PEPPERMINT: 5}), (200, {}))
         self.assertEqual(self.act("orders", cookie=self.cashier)[0], 200)
         seen = self.request("GET", "/api/stalls", self.cashier)[1]
         self.assertEqual((seen["lists"][0]["lines"][0]["left"], "amount" in seen["lists"][0], "held" in seen), (5, False, False))
-        for action in ("change", "close", "retry", "remove", "end-day"):
+        for action in ("change", "remove", "end-day"):
             self.assertEqual(self.act(action, cookie=self.cashier, id=stall, lines={}, counted={})[0], 403, action)
+        self.sell(stall, [(PEP, 1)])
+        self.assertEqual(self.act("close", cookie=self.cashier, id=stall, counted={PEPPERMINT: 4}), (200, {}))
+        self.sync.post_pending()
+        self.assertEqual((self.report(stall)["state"], len(self.fake.invoices)), ("closed", 1))
+
+    def test_an_office_sale_is_invoiced_at_once_from_the_main_stock(self):
+        stall = self.make({PEPPERMINT: 10})
+        sale = str(uuid4())
+        made = {"id": sale, "device": str(uuid4()), "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "payment": "UPI", "discount": 0,
+                "check": True, "office": True, "customer": {"name": "Ravi", "phone": "9876543210"},
+                "items": [{"zoho": PEPPERMINT, "sku": "PEP10", "name": "Peppermint Oil 10ml", "price": 35000, "quantity": 3}]}
+        # Only 2 are not on the stall list.
+        self.assertEqual(self.request("POST", "/api/sales", self.cashier, made)[1]["error"].split(" of ")[0], "Only 2")
+        made["items"][0]["quantity"] = 2
+        self.assertEqual(self.request("POST", "/api/sales", self.cashier, made)[0], 200)
+        self.sync.post_pending()
+        invoice, = self.fake.invoices.values()
+        self.assertEqual((invoice["total"], invoice["status"], invoice["reference_number"]), (700.0, "paid", "TSLC-" + sale.upper()))
+        self.assertIn("Office sale", invoice["notes"])
+        self.assertIn("Ravi", invoice["notes"])
+        self.assertEqual(self.request("GET", f"/api/invoice?sale={sale}", self.cashier)[1], {"state": "paid", "invoice": invoice["invoice_number"], "paused": False})
+        self.assertEqual((self.left(stall), self.stock(PEPPERMINT, STALL), self.stall_stock()), ({PEPPERMINT: 10}, 10, 0))
 
     def test_a_paused_sync_closes_later(self):
         stall = self.make({PEPPERMINT: 5})

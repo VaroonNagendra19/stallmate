@@ -768,7 +768,7 @@ class ZohoSync:
         day = datetime.fromisoformat(sale["time"]).astimezone(INDIA).date().isoformat()
         cashier = sale.get("cashier", {}).get("name", "Unassigned")
         customer = ", ".join(sale.get("customer", {}).values())
-        notes = f"Stall sale. Paid by {sale['payment']}. Cashier: {cashier}." + (f" Customer: {customer}" if customer else "")
+        notes = f"{'Office' if sale.get('office') else 'Stall'} sale. Paid by {sale['payment']}. Cashier: {cashier}." + (f" Customer: {customer}" if customer else "")
         invoice = self.make_invoice(reference, day, sale["items"], links or {}, notes, state["invoice_id"])
         if not state["invoice_id"]:
             state = self.record(sale["id"], state="invoiced", invoice_id=str(invoice["invoice_id"]),

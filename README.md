@@ -144,13 +144,15 @@ on each device. When Zoho is connected:
   stays on after a restart. Selling continues from the shared stock last read;
   sales wait and are sent after **Resume Zoho sync**, which also re-reads
   stock. **Move stock** is unavailable while paused.
-- **Invoices** are made once for the day, not for each customer. A stall list is invoiced when the admin closes it, one
+- **Invoices** are made once for the day, not for each customer. A stall list is invoiced when it is closed, one
   invoice per day of sales with a payment for each payment method. Sales without a list are invoiced after midnight or with
   **Invoice them now**. Under **Settings > Zoho invoices** the admin can choose an invoice for each bill instead. Customer
   names and numbers stay in StallMate and never show on a shared invoice. Returns given before the invoice are left out of it.
+- **Office sale** is for customers who come to the office. It sells what is not on a stall list and makes an invoice for that
+  customer at once; the invoice number shows on the receipt.
 - **Stall lists** hold the stock taken to one stall as a **Sales Order** under the stall customer, from any Zoho location.
   Admins and cashiers can make one, by typing or by scanning product labels, or use an open Sales Order made in Zoho.
-  Making a list reserves the stock; sales come off the list at once. **Close stall** (admin) cuts the order down to what
+  Making a list reserves the stock; sales come off the list at once. **Close stall** cuts the order down to what
   was sold, so the rest is free again, and invoices it. Sellers choose the list above the products; it also works
   offline. A sale that arrives after closing is kept, marked and invoiced separately. Batch numbers are not sent to Zoho.
 - Refunds are **not** sent to Zoho automatically. They are listed under

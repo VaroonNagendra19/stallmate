@@ -96,6 +96,38 @@ class StallListScreens(BrowserCase):
         page.wait_for_selector(".product:has-text('4 left')")
         self.assertEqual((self.fake.free("11", MAIN), self.fake.free("11", STALL)), (92, 12))
 
+    def test_a_cashier_invoices_at_the_office_and_closes_the_stall(self):
+        _, page = self.device()
+        self.new_list(page, "Mall", {"Peppermint Oil 10ml": 4})
+        page.click("nav [data-view=checkout]")
+        page.wait_for_selector(".product:has-text('4 left')")
+        self.add(page, "Peppermint")
+        self.record(page)
+        # The office sells what is not on the list; the bill of the stall does not come along.
+        self.add(page, "Peppermint")
+        page.click("nav [data-view=office]")
+        page.wait_for_selector("#sell-title:text-is('Office sale')")
+        page.wait_for_selector(".product:has-text('8 left')")
+        self.assertIn("No products yet", page.inner_text("#cart"))
+        self.assertFalse(page.is_visible("#sell-from"))
+        self.assertEqual(page.get_attribute("nav [data-view=office]", "aria-pressed"), "true")
+        self.add(page, "Lavender")
+        page.fill("#bill [name=customerName]", "Ravi")
+        page.click("#bill button:has-text('Make invoice')")
+        page.wait_for_selector("#receipt .invoice-number:has-text('INV-')", timeout=30_000)
+        page.click("#receipt-dialog button:has-text('Close')")
+        self.assertEqual([i["total"] for i in self.fake.invoices.values()], [400.0])
+        page.click("nav [data-view=checkout]")
+        page.wait_for_selector(".product:has-text('3 left')")
+        self.assertEqual(page.inner_text("#record-sale"), "Record sale")
+        page.click("nav [data-view=stall-lists]")
+        page.click(".stall")
+        page.click("#stall-buttons button:has-text('Close stall')")
+        page.click("#stall-buttons button:has-text('Close and make the invoice')")
+        self.closed(page)
+        self.assertEqual([i["total"] for i in self.fake.invoices.values()], [400.0, 350.0])
+        self.assertEqual(self.problems, [])
+
     def test_leftovers_start_the_next_list(self):
         _, admin = self.device("admin")
         self.new_list(admin, "Saturday", {"Peppermint Oil 10ml": 6})
@@ -148,7 +180,7 @@ class StallListScreens(BrowserCase):
         page.wait_for_selector("#stall-title:text-is('Adyar')")
         order, = self.fake.orders.values()
         self.assertEqual({line["item_id"]: line["quantity"] for line in order["line_items"]}, {"11": 4, "12": 2})
-        self.assertEqual(page.locator("#stall-buttons button").count(), 0)  # closing is for the admin
+        self.assertEqual(page.locator("#stall-buttons button").all_inner_texts(), ["Close stall"])  # changing it is for the admin
         page.click("#stall-detail .back")
         page.wait_for_selector(".stall:has-text('Adyar')")
         # The scanner of the bill is not affected.

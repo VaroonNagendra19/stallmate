@@ -17,6 +17,7 @@
 <div class="layout">
   <nav id="sidebar" aria-label="POS sections" hidden>
     <button data-view="checkout" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h2l2 10h10l2-7H7M9.5 19.5h.01M16.5 19.5h.01"/></svg>Checkout</button>
+    <button data-view="office" aria-pressed="false" data-zoho hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20.5V4h9v16.5M14 9h5v11.5M3 20.5h18M8 8h3M8 12h3M8 16h3"/></svg>Office sale</button>
     <button data-view="inventory" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/></svg>Stall stock</button>
     <button data-view="stall-lists" aria-pressed="false" data-zoho hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9l1.5-5h13L20 9M4 9h16M4 9a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0A2.7 2.7 0 0 0 20 9M6 12.5V20h12v-7.5"/></svg>Stall lists</button>
     <button data-view="offline" aria-pressed="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.6 4.2 4.2 0 0 1 17.5 18M12 11v8M9 16l3 3 3-3"/></svg>Prepare for offline</button>
@@ -67,7 +68,8 @@
   </div>
   <section id="checkout" class="checkout">
     <div class="catalog">
-      <h2>Products</h2>
+      <h2 id="sell-title">Products</h2>
+      <p id="office-note" hidden>For customers who come to the office. These products are not from a stall list, and the invoice is made in Zoho straight away.</p>
       <label id="sell-from" hidden><span>Selling from</span><select></select></label>
       <label for="search" class="unseen">Search by name, SKU or barcode</label>
       <div class="search-tools"><input id="search" type="search" placeholder="Name, SKU or barcode" autocomplete="off"><button id="scan-barcode" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M8 6v12M11 6v12M15 6v12M17.5 6v12M20 6v12"/></svg>Scan barcode</button><button id="scan-label" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5h4M16 5h4v3M20 16v3h-4M8 19H4v-3M8 10h8M8 14h5"/></svg>Scan label</button></div>
@@ -91,7 +93,7 @@
         <label>Customer name<input name="customerName" maxlength="80" autocomplete="off" placeholder="Optional"></label>
         <label>Contact number<input name="customerPhone" type="tel" maxlength="25" autocomplete="off" placeholder="Optional"></label>
       </div>
-      <button type="submit" class="primary">Record sale</button>
+      <button type="submit" class="primary" id="record-sale">Record sale</button>
     </form>
     <button type="button" id="view-bill" hidden><span id="view-bill-count"></span><strong id="view-bill-total"></strong><span>View bill</span></button>
   </section>

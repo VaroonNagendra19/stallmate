@@ -143,9 +143,12 @@ test('a device moves to the first stall list, and asks when there are several', 
   state.lists = [list('a')];
   useStock(state);
   assert.deepEqual([state.list, sku()], ['a', 'a']);
-  useStock(state, 'main');
+  state.office = true;
   useStock(state);
-  assert.deepEqual([state.list, sku()], ['main', 'main']);
+  assert.deepEqual([state.list, sku()], ['a', 'main']);
+  state.office = false;
+  useStock(state);
+  assert.equal(sku(), 'a');
   state.lists = [];
   useStock(state);
   state.lists = [list('b'), list('c')];

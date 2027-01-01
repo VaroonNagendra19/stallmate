@@ -1,4 +1,4 @@
-/** The Stall lists pages: take stock to a stall and follow what is left. Changing and closing a list is for the admin. */
+/** The Stall lists pages: take stock to a stall, follow what is left and close it. Changing the stock of a list is for the admin. */
 export function stallLists({ byId, element, button, run, money, clock, selectView, scanLabels, isAdmin, api, changed }) {
   const call = body => api('stalls', body);
   const form = byId('stall-form').querySelector('form');
@@ -329,15 +329,15 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       act('Try again', () => again('make', 'Sales Order made in Zoho.'), 'primary');
       if (isAdmin()) act('Remove this list', async () => { if (confirm('Remove this list? Nothing was sold from it.')) await again('remove', 'List removed.'); });
     }
-    if (list.state === 'open' && !closing && isAdmin()) {
+    if (list.state === 'open' && !closing) {
       act('Close stall', async () => { report = await api('stalls'); closing = true; renderDetail(); }, 'primary');
-      act('Add or change stock', () => openForm(list));
+      if (isAdmin()) act('Add or change stock', () => openForm(list));
     }
     if (closing) {
       act('Close and make the invoice', () => finish(list, risky), 'primary');
       act('Not yet', () => { closing = false; counted.clear(); renderDetail(); });
     }
-    if (isAdmin() && list.state === 'closing' && (list.message || list.attention?.length)) act('Try again', () => again('retry', 'Trying again.'), 'primary');
+    if (list.state === 'closing' && (list.message || list.attention?.length)) act('Try again', () => again('retry', 'Trying again.'), 'primary');
     byId('stall-buttons').replaceChildren(...buttons);
   }
   async function finish(list, risky) {
@@ -352,7 +352,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
     }
     const sold = sum(list.lines, 'sold');
     const message = (risky.length ? 'A device may still hold sales that are not uploaded. Those will be invoiced separately when they arrive.\n\n' : '')
-      + (sold ? 'Make the invoice for the ' + plural(sold, 'sold item') + ' (' + money(list.amount) + ') and free the other ' + sum(list.lines, 'left') + ' in Zoho?' : 'Nothing was sold. Cancel the Sales Order and free all the stock in Zoho?')
+      + (sold ? 'Make the invoice for the ' + plural(sold, 'sold item') + (isAdmin() ? ' (' + money(list.amount) + ')' : '') + ' and free the other ' + sum(list.lines, 'left') + ' in Zoho?' : 'Nothing was sold. Cancel the Sales Order and free all the stock in Zoho?')
       + ' Nobody can sell from this list afterwards.';
     if (!confirm(message)) return;
     await call({ action: 'close', id: list.id, counted: Object.fromEntries(list.lines.map(line => [line.zoho, counted.get(line.zoho) ?? line.left])) });
