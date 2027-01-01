@@ -4,7 +4,8 @@ const make = (tag, text, className) => Object.assign(document.createElement(tag)
 const day = value => value ? new Date(value.length === 10 ? value + 'T00:00' : value).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'None yet';
 const STATES = { waiting: 'Waiting for you', trial: 'Free days', active: 'On a plan', ended: 'Days over', paused: 'Paused' };
 const PLANS = { starter: 'Starter', growth: 'Growth', business: 'Business', custom: 'Custom' };
-let shops = [], filter = 'all', setup = false;
+let shops = [], filter = 'all', setup = false, parts = [];
+const may = part => parts.includes(part);
 
 async function api(path, body) {
   const response = await fetch('/api/' + path, body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -28,10 +29,15 @@ async function run(action) {
 async function start() {
   const session = await (await fetch('/api/session')).json();
   setup = session.setup;
+  parts = session.parts ?? [];
+  byId('change-password').hidden = !!session.name;
+  byId('who').textContent = session.name ?? '';
+  for (const link of document.querySelectorAll('.all-apps')) link.href = session.hub;
+  byId('parts').lastElementChild.hidden = !may('support');
   byId('sign-in').hidden = session.signedIn;
   byId('account').hidden = byId('parts').hidden = !session.signedIn;
   if (!session.signedIn) for (const part of ['shops', 'tickets', 'ticket']) byId(part).hidden = true;
-  document.dispatchEvent(new CustomEvent('signed-in', { detail: session.signedIn }));
+  document.dispatchEvent(new CustomEvent('signed-in', { detail: session }));
   byId('code-box').hidden = !setup;
   byId('sign-in-title').textContent = setup ? 'Choose the admin password' : 'Sign in';
   byId('sign-in-form').elements.password.autocomplete = setup ? 'new-password' : 'current-password';
@@ -61,7 +67,7 @@ function draw() {
     return button;
   }));
   const words = byId('find').value.trim().toLowerCase();
-  const found = shops.filter(shop => (filter === 'all' || shop.state === filter) && [shop.name, shop.owner, shop.email, shop.phone, shop.code].some(text => text.toLowerCase().includes(words)));
+  const found = shops.filter(shop => (filter === 'all' || shop.state === filter) && [shop.name, shop.owner, shop.email, shop.phone, shop.code].some(text => text?.toLowerCase().includes(words)));
   byId('list').replaceChildren(...(found.length ? found.map(card) : [make('p', shops.length ? 'No shop fits this.' : 'No shops yet. A new one shows here as soon as it signs up.')]));
 }
 
@@ -72,6 +78,7 @@ function card(shop) {
   const plan = shop.plan ? PLANS[shop.plan] + (shop.price ? ' · ₹' + (shop.price / 100).toLocaleString('en-IN') + ' a month' : '') : shop.state === 'waiting' ? 'Not started' : 'Free days, everything open';
   for (const [name, value] of [['Owner', shop.owner], ['Email', shop.email], ['Phone', shop.phone], ['Signed up', day(shop.created)], ['Plan', plan],
     ['Last day', shop.until ? day(shop.until) : shop.plan ? 'No last day' : 'Not started'], ['Cashiers', shop.cashiers + (shop.limit ? ' of ' + shop.limit : '')], ['Last sale', day(shop.lastSale)]]) {
+    if (value === undefined) continue;
     const pair = make('div');
     pair.append(make('dt', name), make('dd', value));
     facts.append(pair);
@@ -83,21 +90,21 @@ function card(shop) {
     buttons.append(button);
   };
   const act = (action, more) => api('shops', { code: shop.code, action, ...more }).then(async answer => { await load(); return answer; });
-  if (shop.state === 'waiting') add('Approve, 15 days free', () => act('approve'), true);
-  else {
+  if (shop.state === 'waiting') { if (may('approve')) add('Approve, 15 days free', () => act('approve'), true); }
+  else if (may('money')) {
     add(shop.plan ? 'Change plan' : 'Set plan', () => setPlan(shop, act), !shop.plan);
     if (!shop.plan && shop.state !== 'paused') add('More free days', () => ask('More free days for ' + shop.name, [['days', 'Days to add', { type: 'number', min: 1, max: 90, value: 7 }]], ({ days }) => act('extend', { days: Number(days) })));
     if (shop.state === 'paused') add('Start again', () => act('resume'));
     else add('Pause', () => ask('Pause ' + shop.name + '?', [['', 'Cashiers can no longer bill. The owner can still see past sales.']], () => act('pause'), 'Pause'));
   }
-  add('New password link', () => ask('New password link for ' + shop.name, [['', 'The owner opens the link and chooses a new password. It works once, for 24 hours. Send it only to ' + shop.email + ' or ' + shop.phone + '.']], async () => {
+  if (may('approve')) add('New password link', () => ask('New password link for ' + shop.name, [['', 'The owner opens the link and chooses a new password. It works once, for 24 hours. Send it only to ' + shop.email + ' or ' + shop.phone + '.']], async () => {
     const { path } = await act('password-link');
     const link = shopAddress() + path;
     await ask('Copy this link', [['link', 'Shown only once', { value: link, readOnly: true }]], () => navigator.clipboard.writeText(link), 'Copy');
   }, 'Make link'));
   const history = make('details');
   history.append(make('summary', 'History'), ...shop.events.map(event => make('div', new Date(event.time).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) + ' · ' + event.what)));
-  box.append(top, facts, buttons, history);
+  box.append(top, facts, buttons, ...(shop.events.length ? [history] : []));
   return box;
 }
 

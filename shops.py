@@ -18,8 +18,9 @@ from datetime import date, datetime, timedelta, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+import hub
 import plans
 import threadline
 import zoho
@@ -38,7 +39,10 @@ PAGES = {"/": "home.html", "/signup": "signup.html", "/reset": "reset.html", "/t
 CONSOLE_PAGES = {"/": "console.html", "/console.js": "console.js", "/tickets.js": "tickets.js", "/pages.css": "pages.css"}
 HELP_PAGES = {"/help": "help.html", "/help.js": "help.js"}
 # The page with all our apps. It may read how many shops wait and how many questions are open, and nothing else.
-HUB = os.environ.get("HUB", "https://admin.zoftiq.com")
+HUB = hub.HUB
+# What each step on a shop needs. A new password link opens the shop itself, so it goes with approving.
+PARTS = {"approve": "approve", "password-link": "approve", "extend": "money", "plan": "money", "pause": "money", "resume": "money"}
+STARTED = datetime.now(timezone.utc).isoformat(timespec="seconds")
 SUPPORT = os.environ.get("SUPPORT_MAIL", "support@zoftiq.com")
 FONTS = {f"/fonts/poppins-{weight}.woff2": ROOT / f"fonts/poppins-{weight}.woff2" for weight in (400, 500, 600)}
 # Our own hash for links and codes: they are long and random, so one round is enough.
@@ -433,6 +437,33 @@ class ShopsHandler(Handler):
                 return None
         return token
 
+    def asking(self, token):
+        """Our own password here (everything), or someone from the team's one sign-in with their own parts."""
+        if token:
+            return {"parts": hub.EVERYTHING, "name": None}
+        found = re.search(r"(?:^|; )__Host-team-stall=([\w-]{20,100})", self.headers.get("Cookie", "")) or re.fullmatch(r"Hub ([\w-]{20,100})", self.headers.get("Authorization", ""))
+        return hub.who(found.group(1)) if found else None
+
+    def may(self, *parts):
+        if not any(part in self.person["parts"] for part in parts):
+            raise ClientError(403, "Your role cannot do this.")
+
+    def enter(self):
+        """From the team's one sign-in, with a pass that works once."""
+        size = int(self.headers.get("Content-Length") or 0)
+        if self.headers.get("Origin") != HUB or not 0 < size < 2000:
+            self.close_connection = True  # what was sent is not read
+            raise ClientError(403, "Open this app from the admin page.")
+        got = hub.redeem(parse_qs(self.rfile.read(size).decode("utf-8", "replace")).get("pass", [""])[0])
+        self.send_response(303)
+        self.send_header("Location", "/" if got else HUB)
+        if got:
+            age = max(0, int(got["until"] / 1000 - time.time()))
+            self.send_header("Set-Cookie", f"__Host-team-stall={got['grant']}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age={age}")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def console_cookie(self, token, age):
         secure = "" if self.headers.get("Host", "").startswith(("localhost:", "127.0.0.1:")) else "; Secure"
         return f"stallmate_admin={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}"
@@ -441,10 +472,14 @@ class ShopsHandler(Handler):
         if self.static(url.path, CONSOLE_PAGES):
             return
         action, token, secret = (self.command, url.path), self.console_user(), self.server.directory.console_secret()
+        if action == ("POST", "/api/enter"):
+            return self.enter()
+        person = self.person = self.asking(token)
         if action == ("GET", "/api/hub"):
-            return self.hub(token)
+            return self.hub()
         if action == ("GET", "/api/session"):
-            return self.reply({"signedIn": bool(token), "setup": not secret and bool(self.server.setup_code)})
+            return self.reply({"signedIn": bool(person), "setup": not secret and bool(self.server.setup_code), "hub": HUB,
+                               **({"parts": list(person["parts"]), "name": person["name"]} if person else {})})
         if action == ("POST", "/api/setup"):
             body = self.read_body()
             if secret or not self.server.setup_code:
@@ -466,14 +501,15 @@ class ShopsHandler(Handler):
                 self.server.console_sessions = {k: v for k, v in self.server.console_sessions.items() if v > now}
                 self.server.console_sessions[token] = now + CONSOLE_SESSION
             return self.reply({}, cookie=self.console_cookie(token, CONSOLE_SESSION))
-        if not token:
+        if not person:
             raise ClientError(401, "Sign in to continue.")
         if action == ("POST", "/api/logout"):
             self.read_body()
             with self.server.lock:
                 self.server.console_sessions.pop(token, None)
-            return self.reply({}, cookie=self.console_cookie("", 0))
+            return self.reply({}, cookie=self.console_cookie("", 0) if token else "__Host-team-stall=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0")
         if action == ("POST", "/api/password"):
+            require(token, "Change your password on the page with all our apps.")
             body = self.read_body()
             password = clean_password(body.get("newPassword"), CONSOLE_PASSWORD)
             require(isinstance(body.get("currentPassword"), str), "Enter the current password.")
@@ -483,19 +519,40 @@ class ShopsHandler(Handler):
                 self.server.console_sessions = {token: self.server.console_sessions.get(token, 0)}
             return self.reply({})
         if url.path == "/api/tickets" and self.command in ("GET", "POST"):
+            self.may("support")
             return self.reply(self.server.tickets.ours(self.read_body() if self.command == "POST" else {}))
+        if url.path == "/api/shops":
+            self.may("approve", "money", "support", "contacts")
         if action == ("GET", "/api/shops"):
-            return self.reply([self.describe(row) for row in self.server.directory.all()])
+            return self.reply([self.only_theirs(self.describe(row)) for row in self.server.directory.all()])
         if action == ("POST", "/api/shops"):
             return self.change_shop(self.read_body())
         raise ClientError(404, "Page unavailable.")
 
-    def hub(self, token):
-        rows = self.server.directory.all() if token else []
-        answer = {"companies": len(rows), "waiting": sum(row["state"] == "waiting" for row in rows), "tickets": self.server.tickets.open_count()} if token else {"error": "Sign in first."}
+    def only_theirs(self, shop):
+        """Only what the person's parts cover."""
+        parts = self.person["parts"]
+        if "contacts" not in parts and "approve" not in parts:
+            shop = {key: value for key, value in shop.items() if key not in ("owner", "email", "phone")}
+        if "money" not in parts:
+            shop = {**{key: value for key, value in shop.items() if key != "price"}, "events": []}
+        return shop
+
+    def hub(self):
+        answer, parts = {"error": "Sign in first."}, self.person["parts"] if self.person else ()
+        if self.person:
+            rows, answer = self.server.directory.all(), {}
+            if set(parts) - {"tech"}:
+                answer["companies"] = len(rows)
+            if "approve" in parts or "contacts" in parts:
+                answer["waiting"] = sum(row["state"] == "waiting" for row in rows)
+            if "support" in parts:
+                answer["tickets"] = self.server.tickets.open_count()
+            if "tech" in parts:
+                answer["tech"] = {"version": os.environ.get("POS_REF", "")[:7], "since": STARTED}
         self.allow = self.headers.get("Origin") == HUB
         try:
-            self.reply(answer, status=200 if token else 401)
+            self.reply(answer, status=200 if self.person else 401)
         finally:
             self.allow = False
 
@@ -519,30 +576,33 @@ class ShopsHandler(Handler):
         row = directory.find(code) if isinstance(code, str) else None
         if not row:
             raise ClientError(404, "There is no such shop.")
+        if step in PARTS:
+            self.may(PARTS[step])
         answer, state = {}, standing(row)
+        by = f", by {self.person['name']}" if self.person["name"] else ""
         if step == "approve":
             require(state == "waiting", "This shop is already approved.")
             until = today() + timedelta(days=TRIAL_DAYS - 1)
-            directory.change(code, f"Approved, free until {until:%d %b %Y}", state="open", until=until.isoformat())
+            directory.change(code, f"Approved, free until {until:%d %b %Y}{by}", state="open", until=until.isoformat())
         elif step == "extend":
             require(state in ("trial", "ended") and not row["plan"], "Only a shop in its free days can get more of them.")
             days = body.get("days")
             require(integer(days, 90) and days, "Choose 1 to 90 days.")
             until = max(today() - timedelta(days=1), date.fromisoformat(row["until"])) + timedelta(days=days)
-            directory.change(code, f"{days} more free days, until {until:%d %b %Y}", until=until.isoformat())
+            directory.change(code, f"{days} more free days, until {until:%d %b %Y}{by}", until=until.isoformat())
         elif step == "plan":
-            self.set_plan(row, body)
+            self.set_plan(row, body, by)
         elif step == "pause":
             require(state != "paused", "This shop is already paused.")
             require(state != "waiting", "This shop is not approved yet.")
-            directory.change(code, "Paused", state="paused")
+            directory.change(code, f"Paused{by}", state="paused")
         elif step == "resume":
             require(state == "paused", "This shop is not paused.")
-            directory.change(code, "Started again", state="open")
+            directory.change(code, f"Started again{by}", state="open")
         elif step == "password-link":
             token = secrets.token_urlsafe(32)
             until = datetime.now(timezone.utc) + timedelta(hours=RESET_HOURS)
-            directory.change(code, "New password link made", reset=digest(token), reset_until=until.isoformat(timespec="seconds"))
+            directory.change(code, f"New password link made{by}", reset=digest(token), reset_until=until.isoformat(timespec="seconds"))
             # Kept after the # so that it never reaches a log on the way.
             answer = {"path": f"/reset#{code}.{token}"}
         else:
@@ -550,7 +610,7 @@ class ShopsHandler(Handler):
         self.server.shop(code).follow_plan(directory.find(code))
         self.reply(answer)
 
-    def set_plan(self, row, body):
+    def set_plan(self, row, body, by):
         plan, until, cashiers, price = (body.get(key) for key in ("plan", "until", "cashiers", "price"))
         require(standing(row) != "waiting", "Approve this shop first.")
         require(plan in plans.PLANS, "Choose a plan.")
@@ -568,7 +628,7 @@ class ShopsHandler(Handler):
         name = plans.PLANS[plan]["name"]
         extra = f", {cashiers} cashiers, ₹{price / 100:,.2f} a month" if plan == "custom" else ""
         last = f", until {date.fromisoformat(until):%d %b %Y}" if until else ", with no last day"
-        self.server.directory.change(row["code"], f"{name} plan{extra}{last}", plan=plan, until=until, cashiers=cashiers, price=price)
+        self.server.directory.change(row["code"], f"{name} plan{extra}{last}{by}", plan=plan, until=until, cashiers=cashiers, price=price)
 
 
 def main():

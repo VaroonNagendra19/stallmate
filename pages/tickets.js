@@ -3,7 +3,7 @@ const byId = id => document.getElementById(id);
 const make = (tag, text, className) => Object.assign(document.createElement(tag), { textContent: text ?? '', className: className ?? '' });
 const STATES = { open: 'Waiting for you', answered: 'Answered', closed: 'Closed' };
 const when = value => new Date(value).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
-let signedIn = false, tickets = [], filter = 'open', current = null;
+let signedIn = false, answers = false, tickets = [], filter = 'open', current = null;
 
 async function api(body) {
   const response = await fetch('/api/tickets', body && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -50,13 +50,13 @@ function show(ticket) {
 }
 function go() {
   const [part, id] = location.hash.slice(1).split('/');
-  const on = !signedIn ? null : part === 'help' ? id ? 'ticket' : 'tickets' : 'shops';
+  const on = !signedIn ? null : part === 'help' && answers ? id ? 'ticket' : 'tickets' : 'shops';
   for (const name of ['shops', 'tickets', 'ticket']) byId(name).hidden = name !== on;
   for (const link of byId('parts').children) link.toggleAttribute('aria-current', link.hash === (part === 'help' ? '#help' : '#shops'));
   if (!signedIn) return;
   run(async () => {
     if (on === 'ticket') show((await api({ action: 'read', id: Number(id) })).ticket);
-    await load();
+    if (answers) await load();
   });
 }
 byId('ticket-form').addEventListener('submit', event => {
@@ -66,5 +66,5 @@ byId('ticket-form').addEventListener('submit', event => {
 });
 byId('ticket-switch').addEventListener('click', () => run(async () => { show((await api({ action: current.state === 'closed' ? 'open' : 'close', id: current.id })).ticket); await load(); }));
 addEventListener('hashchange', go);
-document.addEventListener('signed-in', event => { signedIn = event.detail; go(); });
-setInterval(() => { if (signedIn) run(load); }, 60000);
+document.addEventListener('signed-in', event => { signedIn = event.detail.signedIn; answers = !!event.detail.parts?.includes('support'); go(); });
+setInterval(() => { if (answers) run(load); }, 60000);
