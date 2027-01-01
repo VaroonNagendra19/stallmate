@@ -50,7 +50,7 @@ code{font-size:.95rem}
 .tabs{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:.9rem}
 .tabs button{min-height:2.3rem;border-radius:99px}
 .tabs button[aria-pressed=true]{background:var(--leaf);border-color:var(--leaf);color:#fff}
-#list{display:grid;gap:.9rem;margin-top:1rem}
+#list,.list{display:grid;gap:.9rem;margin-top:1rem}
 .shop{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:1.1rem 1.25rem}
 .shop .top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem 1rem;align-items:start}
 .shop h2{margin:0}
@@ -68,3 +68,19 @@ dialog::backdrop{background:#12362a66}
 dialog h2{margin:0}
 #ask-fields{display:grid;gap:1rem}
 @media(max-width:34rem){.console header{flex-wrap:wrap}.shop .row>*{flex:1 1 auto}}
+.parts{display:flex;gap:.4rem;margin-bottom:1.25rem;border-bottom:1px solid var(--line)}
+.parts a{padding:.7rem 1rem;color:var(--muted);text-decoration:none;font-weight:500;border-bottom:3px solid transparent;margin-bottom:-1px}
+.parts a[aria-current]{color:var(--leaf);border-color:var(--leaf)}
+.parts b{margin-left:.35rem;padding:.1rem .5rem;border-radius:99px;background:var(--alert);color:#fff;font-size:.78rem}
+a.shop{display:block;color:inherit;text-decoration:none}
+a.shop:hover{border-color:var(--leaf)}
+.pill.open{background:#fbeae7;color:var(--alert)}
+.pill.closed{background:var(--ground);color:var(--muted)}
+.talk{display:grid;gap:.7rem;margin:1rem 0}
+.said{max-width:85%;padding:.7rem .95rem;border-radius:14px;background:var(--ground);white-space:pre-wrap;overflow-wrap:anywhere}
+.said.ours{justify-self:end;background:var(--sprout)}
+.said small{display:block;color:var(--muted);margin-bottom:.15rem}
+textarea{width:100%;padding:.7rem .85rem;border:1px solid var(--edge);border-radius:10px;font:inherit;color:inherit;background:var(--card);resize:vertical}
+.help h2{margin:1.6rem 0 .6rem}
+button.top{width:100%;min-height:0;padding:0;border:0;background:none;text-align:left}
+button.top strong{display:block;overflow-wrap:anywhere}

@@ -1070,6 +1070,7 @@ function showStanding(next, signedIn) {
   byId('standing').querySelector('strong').textContent = title ?? '';
   byId('standing').querySelector('p').textContent = text ?? '';
   byId('standing-again').hidden = where !== 'waiting';
+  byId('help-banner').hidden = !where || where === 'waiting';
   // A new shop has nothing to open yet.
   if (signedIn && where === 'waiting') byId('register').hidden = byId('sidebar').hidden = byId('menu').hidden = true;
   return where !== 'waiting';

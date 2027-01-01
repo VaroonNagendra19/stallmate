@@ -29,7 +29,9 @@ async function start() {
   const session = await (await fetch('/api/session')).json();
   setup = session.setup;
   byId('sign-in').hidden = session.signedIn;
-  byId('shops').hidden = byId('account').hidden = !session.signedIn;
+  byId('account').hidden = byId('parts').hidden = !session.signedIn;
+  if (!session.signedIn) for (const part of ['shops', 'tickets', 'ticket']) byId(part).hidden = true;
+  document.dispatchEvent(new CustomEvent('signed-in', { detail: session.signedIn }));
   byId('code-box').hidden = !setup;
   byId('sign-in-title').textContent = setup ? 'Choose the admin password' : 'Sign in';
   byId('sign-in-form').elements.password.autocomplete = setup ? 'new-password' : 'current-password';
@@ -42,6 +44,9 @@ async function load() {
 }
 
 function draw() {
+  const fresh = shops.filter(shop => shop.state === 'waiting').length;
+  byId('waiting-count').hidden = !fresh;
+  byId('waiting-count').textContent = fresh;
   const count = state => shops.filter(shop => shop.state === state).length;
   byId('totals').replaceChildren(...[['All shops', shops.length], ['Waiting for you', count('waiting')], ['In free days', count('trial')], ['On a plan', count('active')]].map(([name, number]) => {
     const tile = make('div', '', 'tile');

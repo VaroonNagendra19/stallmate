@@ -255,6 +255,46 @@ class PlanTest(ShopsCase):
         self.assertEqual(self.ask("GET", f"/s/{code}/api/session", cookie=cookie)[1]["standing"]["state"], "trial")
 
 
+class HelpTest(ShopsCase):
+    def setUp(self):
+        self.mails = []
+        sent = patch.object(shops, "send_mail", lambda *mail: self.mails.append(mail))
+        sent.start()
+        self.addCleanup(sent.stop)
+        super().setUp()
+
+    def test_a_shop_asks_and_we_answer(self):
+        code, cookie = self.open_shop()
+        other, stranger = self.open_shop("Other")
+        self.assertEqual([mail[1] for mail in self.mails], ["StallMate: Green Leaf signed up", "StallMate: Other signed up"])
+        ask = lambda body=None, shop=code, who=cookie: self.ask("POST" if body else "GET", f"/s/{shop}/api/help", body, who)
+        ours = lambda body=None, who=self.admin, host="admin.test": self.ask("POST" if body else "GET", "/api/tickets", body, who, host)
+        self.assertIn("Ask us", self.ask("GET", f"/s/{code}/help")[1])
+        self.assertEqual([ask(who="")[0], ask(who=stranger)[0], ours(who="")[0], ours(host=None)[0]], [401, 401, 401, 404])
+        self.assertEqual(ask({"action": "ask", "subject": " ", "text": "x"})[0], 400)
+        number = ask({"action": "ask", "subject": "Printer", "text": "Secret words"})[1]["tickets"][0]["id"]
+        self.assertEqual(self.mails[-1][:2], ("support@zoftiq.com", "StallMate: a question from Green Leaf"))
+        self.assertNotIn("Secret", "".join(self.mails[-1]))
+        self.assertNotIn("Printer", "".join(self.mails[-1]))
+        for step in ("read", "reply", "close"):
+            self.assertEqual(ask({"action": step, "id": number, "text": "x"}, other, stranger)[0], 404)
+        self.assertEqual(ask(None, other, stranger)[1], {"tickets": []})
+        hub = self.ask("GET", "/api/hub", cookie=self.admin, host="admin.test", origin="https://admin.zoftiq.com")
+        self.assertEqual(hub[:2], (200, {"companies": 2, "waiting": 0, "tickets": 1}))
+        self.assertEqual(self.ask("GET", "/api/hub", host="admin.test")[0], 401)
+        ticket = ours({"action": "reply", "id": number, "text": "Try again now."})[1]["ticket"]
+        self.assertEqual([ticket["company"], ticket["state"], len(ticket["messages"])], ["Green Leaf", "answered", 2])
+        self.assertEqual(self.mails[-1][0], "asha@example.com")
+        self.assertNotIn("Try again", self.mails[-1][2])
+        self.assertTrue(ask()[1]["tickets"][0]["unread"])
+        self.assertEqual(ask({"action": "read", "id": number})[1]["ticket"]["messages"][1]["text"], "Try again now.")
+        self.assertFalse(ask()[1]["tickets"][0]["unread"])
+        self.assertEqual(ask({"action": "reply", "id": number, "text": "Thanks"})[1]["tickets"][0]["state"], "open")
+        self.assertEqual(ours({"action": "close", "id": number})[1]["ticket"]["state"], "closed")
+        self.server.directory.change(code, until="2020-01-01")  # the days are over: help still works
+        self.assertEqual(ask({"action": "ask", "subject": "Plan", "text": "I want to go on"})[0], 200)
+
+
 class ConsoleTest(ShopsCase):
     def test_only_at_its_own_address_and_signed_in(self):
         self.assertIn("StallMate admin", self.ask("GET", "/", host="admin.test")[1])

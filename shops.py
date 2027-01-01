@@ -25,6 +25,7 @@ import threadline
 import zoho
 from server import (ADMIN_PASSWORD, INDIA, MIME, ROOT, ClientError, Handler, Ledger, Shop, clean_password, integer,
                     password_hash, require, verify_password)
+from tickets import Tickets, send_mail
 
 TRIAL_DAYS = 15
 CONSOLE_SESSION = 8 * 60 * 60
@@ -34,7 +35,11 @@ TERMS = "2027-01-01"  # change this when the wording of pages/terms.html changes
 CODE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PAGES = {"/": "home.html", "/signup": "signup.html", "/reset": "reset.html", "/terms": "terms.html",
          "/pages.css": "pages.css", "/pages.js": "pages.js"}
-CONSOLE_PAGES = {"/": "console.html", "/console.js": "console.js", "/pages.css": "pages.css"}
+CONSOLE_PAGES = {"/": "console.html", "/console.js": "console.js", "/tickets.js": "tickets.js", "/pages.css": "pages.css"}
+HELP_PAGES = {"/help": "help.html", "/help.js": "help.js"}
+# The page with all our apps. It may read how many shops wait and how many questions are open, and nothing else.
+HUB = os.environ.get("HUB", "https://admin.zoftiq.com")
+SUPPORT = os.environ.get("SUPPORT_MAIL", "support@zoftiq.com")
 FONTS = {f"/fonts/poppins-{weight}.woff2": ROOT / f"fonts/poppins-{weight}.woff2" for weight in (400, 500, 600)}
 # Our own hash for links and codes: they are long and random, so one round is enough.
 digest = lambda text: hashlib.sha256(text.encode()).hexdigest()
@@ -192,6 +197,7 @@ class ShopsServer(ThreadingHTTPServer):
         self.folder, self.console_host, self.setup_code, self.trust_proxy = Path(folder), console_host, setup_code, trust_proxy
         self.folder.mkdir(parents=True, exist_ok=True)
         self.directory = Directory(self.folder / "shops.sqlite3")
+        self.tickets = Tickets(self.directory, self.tell)
         self.opening = threading.Lock()
         self.open_shops = {}
         # For pages that belong to no shop: sign-up and the admin page.
@@ -207,6 +213,16 @@ class ShopsServer(ThreadingHTTPServer):
             if row:
                 self.open_shops[code] = RentedShop(self.folder / "shops" / code, row)
             return self.open_shops.get(code)
+
+    def tell(self, what, code, to=None):
+        """A short mail: to us about a new shop or question, or to the person we answered. It carries no more than the shop's name."""
+        name, console = self.directory.find(code)["name"], f"https://{self.console_host}/"
+        if what == "signup":
+            send_mail(SUPPORT, f"StallMate: {name} signed up", f"{name} signed up for StallMate and waits for your approval.\n\nOpen the admin page: {console}\n")
+        elif what == "ticket":
+            send_mail(SUPPORT, f"StallMate: a question from {name}", f"{name} sent a question or a new message.\n\nOpen it on the admin page: {console}#help\n")
+        elif to:
+            send_mail(to, "We answered your question", f"We answered your question in StallMate.\n\nRead the answer: {console.replace('-admin.', '.')}s/{code}/help\n")
 
     def forget(self, code):
         with self.opening:
@@ -243,6 +259,7 @@ Directory.copy_to = Ledger.copy_to
 
 
 class ShopsHandler(Handler):
+    allow = False
     current = None
     row = None
 
@@ -311,7 +328,7 @@ class ShopsHandler(Handler):
         state = standing(self.row)
         if state == "waiting":
             raise ClientError(403, "We are checking your new shop. You can start as soon as we approve it.", "waiting")
-        if state in ("ended", "paused") and self.command != "GET" and path not in ("/api/sales", "/api/passwords"):
+        if state in ("ended", "paused") and self.command != "GET" and path not in ("/api/sales", "/api/passwords", "/api/help"):
             raise ClientError(402, self.closed(state), state)
 
     def closed(self, state):
@@ -335,6 +352,16 @@ class ShopsHandler(Handler):
         # With many shops, only those that use Threadline have a worker for it.
         if (self.command, url.path) == ("POST", "/api/threadline") and not plans.missing(self.shop.plan, "threadline"):
             self.shop.threadline.start()
+        if self.static(url.path, HELP_PAGES):
+            return
+        if url.path == "/api/help" and self.command in ("GET", "POST"):
+            _, user = self.session()
+            if not user:
+                raise ClientError(401, "Sign in to continue.")
+            owner = user["role"] == "admin"
+            asker = {"who": "admin" if owner else f"cashier {user['id']}", "name": self.row["owner"] if owner else user["name"],
+                     "email": self.row["email"] if owner else "", "all": owner}
+            return self.reply(self.server.tickets.theirs(self.row["code"], asker, self.read_body() if self.command == "POST" else {}))
         super().answer(url)
 
     # ---- the front: open a shop, sign up, a new password ----
@@ -364,6 +391,7 @@ class ShopsHandler(Handler):
         shop = self.server.shop(code)
         shop.ledger.set_business(name)
         shop.passwords.update(shop.ledger.save_passwords({"admin": password}))
+        self.server.tell("signup", code)
         self.reply({"address": f"/s/{code}/", "code": code})
 
     def new_password(self, body):
@@ -406,6 +434,8 @@ class ShopsHandler(Handler):
         if self.static(url.path, CONSOLE_PAGES):
             return
         action, token, secret = (self.command, url.path), self.console_user(), self.server.directory.console_secret()
+        if action == ("GET", "/api/hub"):
+            return self.hub(token)
         if action == ("GET", "/api/session"):
             return self.reply({"signedIn": bool(token), "setup": not secret and bool(self.server.setup_code)})
         if action == ("POST", "/api/setup"):
@@ -445,11 +475,29 @@ class ShopsHandler(Handler):
             with self.server.lock:
                 self.server.console_sessions = {token: self.server.console_sessions.get(token, 0)}
             return self.reply({})
+        if url.path == "/api/tickets" and self.command in ("GET", "POST"):
+            return self.reply(self.server.tickets.ours(self.read_body() if self.command == "POST" else {}))
         if action == ("GET", "/api/shops"):
             return self.reply([self.describe(row) for row in self.server.directory.all()])
         if action == ("POST", "/api/shops"):
             return self.change_shop(self.read_body())
         raise ClientError(404, "Page unavailable.")
+
+    def hub(self, token):
+        rows = self.server.directory.all() if token else []
+        answer = {"companies": len(rows), "waiting": sum(row["state"] == "waiting" for row in rows), "tickets": self.server.tickets.open_count()} if token else {"error": "Sign in first."}
+        self.allow = self.headers.get("Origin") == HUB
+        try:
+            self.reply(answer, status=200 if token else 401)
+        finally:
+            self.allow = False
+
+    def end_headers(self):
+        if self.allow:
+            self.send_header("Access-Control-Allow-Origin", HUB)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Vary", "Origin")
+        super().end_headers()
 
     def describe(self, row):
         ledger = self.server.shop(row["code"]).ledger
