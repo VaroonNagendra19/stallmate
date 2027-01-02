@@ -190,7 +190,7 @@ function Console(app) {
     frame.on(here); scrollTo(0, 0);
     try {
       const draw = await (id ? { companies: one, support: (m, x) => ticket(m, Number(x)) }[here] : { overview, companies: list, support, revenue, terms }[here])?.(frame.main, id);
-      if (now === page && draw) { redraw = draw; if (!(here === 'support' && id)) draw(); }
+      if (now === page && draw) { redraw = draw; if (!(here === 'support' && id)) { draw(); Promise.all([load(), loadTickets()]).then(() => { if (now === page && me) redraw(); }).catch(() => {}); } }
     } catch (e) { if (now === page && me) frame.main.replaceChildren(el('p', { class: 'wrong' }, e.message)); }
   }
   async function signOut() { await api('logout', {}).catch(() => {}); if (me.hub && me.name) { location.href = me.hub; return; } me = null; start(); }
