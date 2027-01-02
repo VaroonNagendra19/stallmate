@@ -48,7 +48,7 @@ HELP_PAGES = {"/help": "help.html", "/help.js": "help.js"}
 # The page with all our apps. It may read how many shops wait and how many questions are open, and nothing else.
 HUB = hub.HUB
 # What each step on a shop needs. A new password link opens the shop itself, so it goes with approving.
-PARTS = {"approve": "approve", "password-link": "approve", "extend": "money", "plan": "money", "pause": "money", "resume": "money"}
+PARTS = {"approve": "approve", "password-link": "approve", "extend": "money", "plan": "money", "features": "money", "pause": "money", "resume": "money"}
 STARTED = datetime.now(timezone.utc).isoformat(timespec="seconds")
 SUPPORT = os.environ.get("SUPPORT_MAIL", "support@zoftiq.com")
 FONTS = {**{f"/fonts/poppins-{weight}.woff2": ROOT / f"fonts/poppins-{weight}.woff2" for weight in (400, 500, 600)},
@@ -103,6 +103,10 @@ class Directory:
                 INSERT INTO acceptances SELECT code, terms, terms_time, owner, email, terms_ip, terms_browser, 'sign_up', NULL FROM shops s
                     WHERE NOT EXISTS (SELECT 1 FROM acceptances a WHERE a.code=s.code);
             """)
+            if "extras" not in {column[1] for column in db.execute("PRAGMA table_info(shops)")}:
+                db.execute("ALTER TABLE shops ADD COLUMN extras TEXT NOT NULL DEFAULT '{}'")  # parts opened or blocked for one shop
+                # Starter had full Ask until now, so shops already on it keep it.
+                db.execute("UPDATE shops SET extras=? WHERE plan='starter'", (json.dumps({"ask": {"on": True, "price": 0}}),))
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -179,11 +183,11 @@ def standing(row):
 
 
 def plan_of(row):
-    """The free days have everything open, like our own shop."""
-    if not row["plan"]:
-        return None
-    plan = plans.PLANS[row["plan"]]
-    return {**plan, "cashiers": row["cashiers"]} if row["cashiers"] else plan
+    """The free days have everything open, like our own shop. What was opened or blocked for this shop alone comes on top."""
+    plan = plans.PLANS[row["plan"]] if row["plan"] else None
+    if plan and row["cashiers"]:
+        plan = {**plan, "cashiers": row["cashiers"]}
+    return plans.with_extras(plan, json.loads(row["extras"]))
 
 
 class RentedShop(Shop):
@@ -633,7 +637,7 @@ class ShopsHandler(Handler):
             last = db.execute("SELECT MAX(day) FROM sales").fetchone()[0]
             people = db.execute("SELECT COUNT(*) FROM cashiers WHERE active=1").fetchone()[0]
         return {**{key: row[key] for key in ("code", "name", "owner", "email", "phone", "created", "plan", "until")},
-                "price": plans.price(row), "limit": (plan_of(row) or {}).get("cashiers"),
+                "price": plans.price(row), "features": plans.features(row["plan"], json.loads(row["extras"])), "limit": (plan_of(row) or {}).get("cashiers"),
                 "accepted": self.server.directory.accepted(row["code"]), "state": standing(row), "cashiers": people, "lastSale": last, "events": self.server.directory.events(row["code"])}
 
     def change_shop(self, body):
@@ -657,6 +661,8 @@ class ShopsHandler(Handler):
             directory.change(code, f"{days} more free days, until {until:%d %b %Y}{by}", until=until.isoformat())
         elif step == "plan":
             self.set_plan(row, body, by)
+        elif step == "features":
+            self.set_features(row, body, by)
         elif step == "pause":
             require(state != "paused", "This shop is already paused.")
             require(state != "waiting", "This shop is not approved yet.")
@@ -674,6 +680,22 @@ class ShopsHandler(Handler):
             raise ClientError(400, "Unknown action.")
         self.server.shop(code).follow_plan(directory.find(code))
         self.reply(answer)
+
+    def set_features(self, row, body, by):
+        """Opens a part as an add-on, or blocks it, for this shop alone."""
+        asked, before, after = body.get("features"), json.loads(row["extras"]), {}
+        require(isinstance(asked, dict), "Choose what to change.")
+        for part in plans.NAMES:
+            x = asked.get(part)
+            if x is None:
+                continue
+            require(isinstance(x, dict) and type(x.get("on")) is bool, "Choose what to change.")
+            require(not x["on"] or integer(x.get("price"), 100_000_000), "Enter the add-on's price in rupees. 0 is free.")
+            after[part] = {"on": x["on"], "price": x["price"] if x["on"] else 0}
+        say = lambda x: "as in the plan" if not x else "blocked" if not x["on"] else f"opened for ₹{x['price'] / 100:,.0f} a month" if x["price"] else "opened free of charge"
+        changed = [f"{plans.NAMES[part]}: {say(after.get(part))}" for part in plans.NAMES if after.get(part) != before.get(part)]
+        require(changed, "Nothing was changed.")
+        self.server.directory.change(row["code"], ". ".join(changed) + by, extras=json.dumps(after))
 
     def set_plan(self, row, body, by):
         plan, until, cashiers, price = (body.get(key) for key in ("plan", "until", "cashiers", "price"))

@@ -15,6 +15,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import plans
 from . import ai, changes, lookups
 from .box import Box
 from .topics import as_text, search, topics_for
@@ -194,6 +195,7 @@ class Chat:
         shop = handler.shop
         self.handler, self.user, self.ledger, self.keys = handler, user, shop.ledger, shop.keys
         self.allowed = allowed(shop.ledger)
+        self.basic = plans.missing(shop.plan, "ask")  # why Ask only explains here, or nothing
         closed = shop.plan is not None and "items-sold" not in shop.plan["open"]
         self.me = {"admin": user["role"] == "admin", "zoho": bool(shop.zoho), "many": handler.support_by == "tickets", "items": not closed,
                    "local": False, "most": 12_000, "get": lambda path: inside(handler, path)}
@@ -202,7 +204,7 @@ class Chat:
     def state(self):
         whose = self.keys.whose(self.user["id"])
         found, own = whose and self.keys.get(whose), whose == self.user["id"]
-        return {"allowed": self.allowed["own"], "records": self.allowed["records"], "admin": self.me["admin"], "support": self.handler.support_by,
+        return {"allowed": self.allowed["own"], "records": self.allowed["records"] and not self.basic, "basic": self.basic, "admin": self.me["admin"], "support": self.handler.support_by,
                 "ai": {"id": found[0]["id"], "label": found[0]["label"], "records": found[0]["records"], "trouble": found[2] if own else None, "own": own, "shop": whose == self.keys.shared(), "smarter": self.keys.smarter(whose) if found[0]["id"] in SMARTER else None} if found else None}
 
     def answer(self, step, body):
@@ -269,8 +271,8 @@ class Chat:
                   and not (t["who"] == "ai" and t.get("by") not in (None, p["label"]))]
         need(self.keys.count(self.user["id"]), f"You have asked {DAY_LIMIT} questions today. The search still works, and you can ask again tomorrow.", 429)
         self.me["most"] = 4000 if p["id"] == "groq" else 12_000
-        records = self.allowed["records"] and p["records"]
-        makes, looks, shown, used = changes.tools(self.me), lookups.tools(self.me) if records else [], [], []
+        records = self.allowed["records"] and p["records"] and not self.basic
+        makes, looks, shown, used = [] if self.basic else changes.tools(self.me), lookups.tools(self.me) if records else [], [], []
         near = lambda words: "\n\n".join(as_text(t) for t in search(self.topics, words, 4))
 
         def look(name, args):
@@ -289,7 +291,7 @@ class Chat:
             return lookups.run(name, args, self.me, used)
         matches = near(question)
         asked = f"<help_matches>\n{matches}\n</help_matches>\n\n{question}" if matches else question
-        got = ai.ask(p, key, rules(self.topics, records, bool(makes)), [*before, ("person", asked)], [SEARCH, *makes, SUPPORT, *looks], look, log.warning)
+        got = ai.ask(p, key, rules(self.topics, records, bool(makes), bool(self.basic)), [*before, ("person", asked)], [SEARCH, *makes, SUPPORT, *looks], look, log.warning)
         trouble = got.get("trouble")
         self.keys.note(whose, None if trouble == "refused" else trouble)
         if trouble in ("key", "credit") and whose != self.user["id"]:
@@ -329,6 +331,7 @@ class Chat:
     def pick(self, body):
         """The person chose which one they meant. No AI is asked."""
         self.may_use()
+        need(not self.basic, self.basic, 403)
         data, shown = self.unlock("pick", body.get("token")), []
         result = changes.prepare(data["tool"], data["args"], self.me)
         need("wrong" not in result, "That could not be prepared. Ask again and say exactly what you want.")
@@ -338,6 +341,7 @@ class Chat:
     def change(self, body):
         """The person pressed Save, or Undo."""
         self.may_use()
+        need(not self.basic, self.basic, 403)
         data = self.unlock("card", body.get("token"))
         result = changes.save(data["plan"], self.me, lambda path, content: inside(self.handler, path, content))
         need("stale" not in result, "It was changed again after that, so it cannot be undone here. Open the page to change it." if data.get("undo")
@@ -371,7 +375,7 @@ SUPPORT = {"name": "send_to_support", "description": "Writes a message to the St
                           "required": ["subject", "message"], "additionalProperties": False}}
 
 
-def rules(topics, records, can_change):
+def rules(topics, records, can_change, basic=False):
     """The same for everyone with the same rights, so an AI company can reuse it from one question to the next."""
     today = datetime.now(INDIA)
     listed = "\n".join(f"{t['id']}: {t['title']}" for t in topics)
@@ -384,6 +388,7 @@ def rules(topics, records, can_change):
 - People use their own words. Rate, MRP or cost: price. Came in, received, refill: add_units. Count is, should be: set_stock. Offer: discount.
 - If a needed value is missing (which price, how many), ask one short question. Don't guess it.
 - Not possible here, so point to the page: removing anything, returns and refunds, cashiers and passwords, connecting Zoho or Threadline, making or closing a stall list, and plans.""" if can_change else
+              "- You only explain how to use the app. You can't look anything up or set anything up, because this shop's plan has basic Ask. If asked to, give the steps, and say that full Ask comes with a bigger plan or as an add-on." if basic else
               "- This person is a cashier and can't change settings or products. If asked to, say that the admin can.")
     return f"""You are the help chat inside StallMate, an app for billing at stalls and small shops. You help the person who is signed in find their way, and {"answer questions from their shop's records with your look-ups" if records else "explain how to use the app"}{", and set things up for them" if can_change else ""}.
 Today is {today:%A, %d %B %Y} (India).

@@ -44,7 +44,7 @@ class PlanTest(ShopCase):
         self.assertEqual(self.call("POST", "/api/cashiers", {"id": first, "active": False})[0], 200)
         self.assertEqual(self.add("Extra")[0], 200)
         self.refused("POST", "/api/cashiers", {"id": first, "active": True})
-        self.assertEqual(self.call("GET", "/api/session")[1]["plan"]["closed"], {"items-sold": "Growth", "threadline": "Growth", "zoho": "Business"})
+        self.assertEqual(self.call("GET", "/api/session")[1]["plan"]["closed"], {"items-sold": "Growth", "threadline": "Growth", "ask": "Growth", "zoho": "Business"})
 
     def test_growth_and_business(self):
         self.use("growth")

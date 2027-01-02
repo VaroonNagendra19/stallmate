@@ -450,7 +450,10 @@ class RecordsTest(ChatCase):
         self.manage(self.code, "plan", plan="starter")
         self.post("ask/allow", {"own": True, "records": True})
         self.say("hi")
-        self.assertEqual({"sales_totals", "items_sold"} & self.tools(), {"sales_totals"})
+        self.assertEqual(self.tools() & {"sales_totals", "items_sold", "change_settings"}, set())  # Starter has basic Ask: it explains only
+        self.manage(self.code, "features", features={"ask": {"on": True, "price": 4900}})
+        self.say("hi")
+        self.assertEqual({"sales_totals", "items_sold", "change_settings"} & self.tools(), {"sales_totals", "change_settings"})
 
 
 class SupportTest(ChatCase):

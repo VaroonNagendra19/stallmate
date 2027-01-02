@@ -196,6 +196,7 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
     }
     if (allowed && ai) {
       parts.push(element('small', records && !ai.records ? ai.label + ' may learn from what it is sent, so it gets none of the shop\'s records. For those, connect ' + providers.filter(p => p.records).map(p => p.label + (p.free ? ' (free)' : '')).join(', ').replace(/, ([^,]*)$/, ' or $1') + '.'
+        : help.basic ? admin ? 'This is basic Ask: it explains how to do things. Full Ask also answers from your records and sets things up. It comes with a bigger plan or as an add-on.' : ''
         : !records && admin ? 'It does not see your sales or stock. You can allow that under Settings, AI.' : ''),
       make('div', { className: 'controls' }, press('AI key', () => { keyForm = true; draw(); }), admin && goTo({ label: 'AI settings', view: 'chat-settings' })));
     }
@@ -269,7 +270,8 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
     for (const field of settings.elements) field.disabled = false;
     settings.elements.ownAi.checked = found.allowed;
     settings.elements.records.checked = found.records;
-    byId('chat-banner').textContent = !found.allowed ? 'AI answers are off' : found.records ? 'May answer from your records' : 'Does not see your records';
+    settings.elements.records.disabled = !!found.basic;
+    byId('chat-banner').textContent = !found.allowed ? 'AI answers are off' : found.basic ? 'Basic: it explains how to do things' : found.records ? 'May answer from your records' : 'Does not see your records';
   }
   async function saveSettings() {
     Object.assign(help ?? {}, await post('allow', { own: settings.elements.ownAi.checked, records: settings.elements.records.checked }));

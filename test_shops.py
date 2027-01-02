@@ -272,6 +272,31 @@ class PlanTest(ShopsCase):
             self.manage(code, "plan", 400, **wrong)
         self.manage(code, "extend", 400, days=5)
 
+    def test_one_part_is_opened_or_blocked_for_one_shop(self):
+        (code, cookie), (other, other_cookie) = self.open_shop("One"), self.open_shop("Two")
+        for shop in (code, other):
+            self.manage(shop, "plan", plan="starter", until=None)
+        sold = lambda shop, who: self.ask("GET", f"/s/{shop}/api/items-sold?from=2027-01-01&to=2027-01-01", cookie=who)[:2]
+        self.assertEqual(sold(code, cookie)[0], 403)
+        self.manage(code, "features", 400, features={"items-sold": {"on": True, "price": -1}})
+        self.manage(code, "features", 400, features={})
+        self.manage(code, "features", features={"items-sold": {"on": True, "price": 9900}})
+        self.assertEqual(sold(code, cookie)[0], 200)
+        self.assertEqual(sold(other, other_cookie)[0], 403)
+        listed = self.ask("GET", "/api/shops", cookie=self.admin, host="admin.test")[1]
+        row = next(s for s in (listed if isinstance(listed, list) else listed["shops"]) if s["code"] == code)
+        self.assertIn("opened for ₹99 a month", row["events"][0]["what"])
+        self.assertEqual({f["id"]: f["inPlan"] for f in row["features"]}, {"items-sold": False, "threadline": False, "ask": False, "zoho": False})
+        ask = self.ask("GET", f"/s/{code}/api/ask", cookie=cookie)[1]
+        self.assertIn("Growth plan", ask["basic"])
+        self.assertEqual(self.ask("POST", f"/s/{code}/api/ask/change", {"token": "x"}, cookie)[0], 403)
+        self.manage(code, "plan", plan="growth", until=None)
+        self.assertIsNone(self.ask("GET", f"/s/{code}/api/ask", cookie=cookie)[1]["basic"])
+        self.manage(code, "features", features={"items-sold": {"on": False}})
+        status, data = sold(code, cookie)
+        self.assertEqual(status, 403)
+        self.assertIn("switched off for this shop", data["error"])
+
     def test_connections_follow_the_plan(self):
         code, cookie = self.open_shop()
         shop = self.server.shop(code)

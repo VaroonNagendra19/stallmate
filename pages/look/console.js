@@ -107,13 +107,28 @@ function Console(app) {
       }
       if (may('approve')) for (const [name, pic, go] of app.more ?? []) acts.push(button(name, () => go(c, act), 'sm', pic));
       head.replaceChildren(el('div', { class: 'lk-title' }, el('div', {}, el('h1', {}, c.name), el('p', {}, c.code), el('div', { class: 'lk-row' }, state(c), el('span', { class: 'soft' }, c.detail)), el('p', { class: 'small' }, `Signed up ${date(c.created)}`)), el('div', { class: 'lk-row' }, acts)),
-        tabs([['overview', 'Overview'], may('money') && ['billing', 'Billing & payments'], may('money') && ['history', 'Activity']].filter(Boolean), part, id => { part = id; redraw(); }));
+        tabs([['overview', 'Overview'], may('money') && ['billing', 'Billing & payments'], may('money') && c.features && c.standing !== 'waiting' && ['features', 'Features & add-ons'], may('money') && ['history', 'Activity']].filter(Boolean), part, id => { part = id; redraw(); }));
       if (part === 'billing') body.replaceChildren(el('div', { class: 'card pad' }, el('h2', {}, 'Plan'), facts([['Plan', c.plan ? app.plans[c.plan].name : c.standing === 'waiting' ? 'Not started' : 'Free trial'], ['Price a month, before GST', c.plan ? (c.price ? rupees(c.price) : 'Not set') : '–'], ['Last day', c.until ? date(c.until) : c.plan ? 'No last day' : 'Not started'], ...c.limits])),
         el('p', { class: 'lk-sub' }, `Payments are taken outside ${app.name} for now. When a company has paid, press Set plan and choose the last day it paid for.`));
+      else if (part === 'features') body.replaceChildren(features(c, act));
       else if (part === 'history') body.replaceChildren(el('div', { class: 'card lk-list' }, c.events.length ? c.events.map(e => el('div', { class: 'lk-item small' }, el('div', {}, e.what), el('span', { class: 'soft' }, when(e.time)))) : none('', 'Nothing yet.', 'history')));
       else body.replaceChildren(el('div', { class: `lk-3 rev` }, c.owner !== undefined && el('div', { class: 'card pad' }, el('h2', {}, 'Contact'), el('b', {}, c.owner), el('a', { class: 'lk-row link', href: `mailto:${c.email}` }, icon('mail'), c.email), el('a', { class: 'lk-row link', href: `tel:${c.phone.replace(/[^\d+]/g, '')}` }, icon('phone'), c.phone)),
         el('div', { class: 'card pad' }, el('div', { class: 'lk-between' }, el('h2', {}, 'Usage'), pill(...c.health)), el('div', { class: 'lk-tiles' }, c.usage.map(([v, n]) => tile(v, n)), tile(ago(c.active), 'Last active')))));
     };
+  }
+  /** Open or block a feature for this company alone. c.features: [{ id, name, from, inPlan, own: null | { on, price } }] */
+  function features(c, act) {
+    const rows = c.features.map(f => {
+      const pick = el('select', { class: 'input', name: f.id, 'aria-label': `${f.name}, for this company` }, [['', 'As in the plan'], ['open', 'Open (add-on)'], ['blocked', 'Blocked']].map(([v, t]) => el('option', { value: v, selected: v === (f.own ? f.own.on ? 'open' : 'blocked' : '') }, t)));
+      const price = el('input', { class: 'input', type: 'number', name: `${f.id}_price`, min: 0, step: 1, placeholder: 'Price a month in ₹', 'aria-label': `Add-on price of ${f.name}, a month in rupees`, value: f.own?.on && f.own.price ? f.own.price / 100 : '' });
+      const fit = () => { price.hidden = pick.value !== 'open'; }; pick.addEventListener('change', fit); fit();
+      return { f, pick, price, line: el('div', { class: 'lk-item' }, el('div', {}, el('b', {}, f.name), el('small', {}, f.inPlan ? (c.plan ? 'In their plan' : 'Open in the free trial') : `Not in their plan. Starts at ${f.from}.`)), el('div', { class: 'lk-row' }, pick, price)) };
+    });
+    const bad = el('p', { class: 'wrong', role: 'alert' });
+    return el('form', { onsubmit: async e => { e.preventDefault(); bad.textContent = '';
+      try { await act('features', { features: Object.fromEntries(rows.filter(r => r.pick.value).map(r => [r.f.id, { on: r.pick.value === 'open', price: r.pick.value === 'open' ? Math.round(Number(r.price.value || 0) * 100) : 0 }])) }); say('Saved. It works from now on.'); } catch (err) { bad.textContent = err.message; } } },
+      el('p', { class: 'lk-sub' }, 'Open a feature to sell it as an add-on, or block one. It changes only this company. You collect the add-on\'s price yourself, like the plan.'),
+      el('div', { class: 'card lk-list' }, rows.map(r => r.line)), bad, el('div', { class: 'lk-row lk-end lk-gap' }, el('button', { class: 'btn main' }, 'Save')));
   }
   function extend(c, act) {
     const n = field('Number of days', 'days', 'number', { min: 1, max: 90, value: 7, required: true }), i = n.querySelector('input');

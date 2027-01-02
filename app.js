@@ -1122,7 +1122,7 @@ function showPlan(found = plan) {
     const needs = plan?.closed[part];
     const banner = document.querySelector('.banner[data-open="' + view + '"]');
     banner.disabled = !!needs;
-    if (needs) banner.querySelector('small').textContent = 'Part of the ' + needs + ' plan';
+    if (needs) banner.querySelector('small').textContent = plan.off.includes(part) ? 'Not open for this shop' : 'Part of the ' + needs + ' plan';
   }
   const people = document.querySelector('.banner[data-open="cashiers"] small');
   if (plan?.cashiers) people.textContent = 'Your ' + plan.name + ' plan has ' + plan.cashiers + ' cashier logins';
