@@ -92,7 +92,7 @@ class HelpChatBrowserTest(unittest.TestCase):
             self.assertTrue(page.evaluate("""s => { const node = document.querySelector(s), r = node.getBoundingClientRect();
                 return r.left >= 0 && r.right <= innerWidth && node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }""", selector), selector)
         page.click("#ask")
-        page.wait_for_selector("text=Get answers in your own words")
+        page.wait_for_selector("text=Get full answers")
         self.picture(page, "1-open" + at)
         self.say(page, "where do I change the shop name")
         page.wait_for_selector("#ask-panel details[open] >> text=Change the shop's name")

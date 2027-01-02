@@ -42,6 +42,9 @@ PROVIDERS = [
      "note": "With a free key, Google may use what you type to improve its products, and its people may read it. So Gemini explains StallMate and sets things up, but never gets your shop’s records."},
 ]
 
+# The dearer model the admin may choose instead. An AI that is not here has one model only.
+SMARTER = {"claude": "claude-sonnet-5-6", "chatgpt": "gpt-5.4"}
+
 
 class Problem(Exception):
     """Said to the person. server.py turns it into its own error."""
@@ -85,9 +88,10 @@ class Keys:
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         db.execute("CREATE TABLE IF NOT EXISTS keys (person TEXT PRIMARY KEY, provider TEXT, locked TEXT, trouble TEXT, day TEXT, asked INTEGER NOT NULL DEFAULT 0)")
-        if not any(column["name"] == "for_shop" for column in db.execute("PRAGMA table_info(keys)")):
+        have = {column["name"] for column in db.execute("PRAGMA table_info(keys)")}
+        for name in {"for_shop", "smarter"} - have:
             try:
-                db.execute("ALTER TABLE keys ADD COLUMN for_shop INTEGER NOT NULL DEFAULT 0")
+                db.execute(f"ALTER TABLE keys ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
             except sqlite3.OperationalError:
                 pass  # another request added it just now
         return db
@@ -114,9 +118,15 @@ class Keys:
         """Whose key this person asks with: their own, or else the shop's."""
         return person if self.get(person) else self.shared()
 
-    def share(self, person, on):
+    def choose(self, person, column, on):
+        """`column` is for_shop (everyone, or only them) or smarter (the dearer model)."""
         with closing(self.connect()) as db, db:
-            db.execute("UPDATE keys SET for_shop=? WHERE person=?", (int(on), person))
+            db.execute(f"UPDATE keys SET {column}=? WHERE person=?", (int(on), person))
+
+    def smarter(self, person):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT smarter FROM keys WHERE person=?", (person,)).fetchone()
+        return bool(row and row["smarter"])
 
     def put(self, person, provider, key, for_shop=False):
         with closing(self.connect()) as db, db:
@@ -193,7 +203,7 @@ class Chat:
         whose = self.keys.whose(self.user["id"])
         found, own = whose and self.keys.get(whose), whose == self.user["id"]
         return {"allowed": self.allowed["own"], "records": self.allowed["records"], "admin": self.me["admin"], "support": self.handler.support_by,
-                "ai": {"id": found[0]["id"], "label": found[0]["label"], "records": found[0]["records"], "trouble": found[2] if own else None, "own": own, "shop": whose == self.keys.shared()} if found else None}
+                "ai": {"id": found[0]["id"], "label": found[0]["label"], "records": found[0]["records"], "trouble": found[2] if own else None, "own": own, "shop": whose == self.keys.shared(), "smarter": self.keys.smarter(whose) if found[0]["id"] in SMARTER else None} if found else None}
 
     def answer(self, step, body):
         """`step` is what follows ./api/ask. `body` is None for a GET."""
@@ -220,11 +230,12 @@ class Chat:
         if body.get("remove") is True:  # works also when own AI is switched off
             self.keys.remove(person)
             return self.state()
-        if type(body.get("share")) is bool:
-            need(self.me["admin"], "Admin access required.", 403)
-            need(self.keys.get(person), "Connect a key first.")
-            self.keys.share(person, body["share"])
-            return self.state()
+        for field, column in (("share", "for_shop"), ("smarter", "smarter")):
+            if type(body.get(field)) is bool:
+                need(self.me["admin"], "Admin access required.", 403)
+                need(self.keys.get(person), "Connect a key first.")
+                self.keys.choose(person, column, body[field])
+                return self.state()
         self.may_use()
         p = next((p for p in PROVIDERS if p["id"] == body.get("provider")), None)
         need(p, "Choose which AI the key is for.")
@@ -249,6 +260,8 @@ class Chat:
         found = whose and self.keys.get(whose)
         need(found, "No AI key is connected. The admin can add one for everyone.")
         p, key, _ = found
+        if p["id"] in SMARTER and self.keys.smarter(whose):
+            p = {**p, "model": SMARTER[p["id"]]}
         # What was said before, kept by the person's own browser. StallMate stores no chats. Another company's answers are left out:
         # they can hold records, and after a change of key this company may be one that never gets them.
         before = [(t["who"], text_of(t["text"], 1500)) for t in (body.get("before") if isinstance(body.get("before"), list) else [])[-6:]

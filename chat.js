@@ -216,6 +216,8 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
       return [back, make('div', { className: 'ask-card' }, element('h3', ai.label + ' is connected'), element('p', 'Your key is kept locked on the server. Nobody can see it again, not even you.'),
         isAdmin() && element('p', 'Who can use it?'),
         isAdmin() && make('div', { className: 'controls' }, ...[[true, 'Everyone in my shop'], [false, 'Only me']].map(([on, label]) => press((ai.shop === on ? '✓ ' : '') + label, () => doing(keyState, async () => { Object.assign(help, await post('key', { share: on })); }), ai.shop === on ? 'primary' : ''))),
+        isAdmin() && ai.smarter !== null && element('p', 'Which answers do you want?'),
+        isAdmin() && ai.smarter !== null && make('div', { className: 'controls' }, ...[[false, 'Fast and low cost'], [true, 'Smarter, costs more']].map(([smarter, label]) => press((ai.smarter === smarter ? '✓ ' : '') + label, () => doing(keyState, async () => { Object.assign(help, await post('key', { smarter })); }), ai.smarter === smarter ? 'primary' : ''))),
         make('div', { className: 'controls' }, press('Remove the key', () => doing(keyState, async () => { Object.assign(help, await post('key', { remove: true })); })), press('Done', () => { keyForm = false; draw(); })), problem(keyState))];
     }
     const site = make('a', { href: p.keyPage, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open ' + p.site });
