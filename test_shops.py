@@ -1,5 +1,6 @@
 """Many shops on one server: each is apart from the others, new ones wait for approval, and plans are kept to."""
 import json
+import subprocess
 import tempfile
 import threading
 import time
@@ -116,6 +117,42 @@ class SignUpTest(ShopsCase):
         row = self.server.directory.find(self.sign_up())
         self.assertEqual([row["email"], row["terms"], row["terms_ip"], row["state"]], ["asha@example.com", shops.TERMS, "127.0.0.1", "waiting"])
         self.assertNotIn(OWNER, json.dumps(row))
+
+    def test_new_terms_are_accepted_by_the_owner_after_signing_in(self):
+        code = self.sign_up()
+        directory, terms = self.server.directory, f"/s/{code}/api/terms"
+        cookie = self.ask("POST", f"/s/{code}/api/login", {"role": "admin", "password": OWNER})[2]
+        directory.change(code, state="open", until=(today() + timedelta(days=5)).isoformat())
+        self.assertEqual(self.ask("GET", terms, cookie=cookie)[1], {})
+        first = directory.accepted(code)
+        self.assertEqual([(row["version"], row["how"], row["who"], row["words"]) for row in first], [(shops.TERMS, "sign_up", directory.find(code)["owner"], shops.TERMS_WORDS)])
+        with directory.connect() as db:
+            db.execute("UPDATE acceptances SET version='2027-01-01-2', time='2027-01-01T05:00:00+00:00', words=NULL WHERE code=?", (code,))
+        owed = self.ask("GET", terms, cookie=cookie)[1]
+        self.assertEqual([owed["version"], owed["last"], owed["must"], owed["from"]], [shops.TERMS, "2027-01-01-2", False, (today() + timedelta(days=15)).isoformat()])
+        with directory.connect() as db:
+            db.execute("UPDATE asked SET day=? WHERE code=?", ((today() - timedelta(days=15)).isoformat(), code))
+        self.assertTrue(self.ask("GET", terms, cookie=cookie)[1]["must"])
+        self.assertEqual(self.ask("GET", terms)[0], 401)
+        self.assertEqual(self.ask("POST", terms, {"version": shops.TERMS, "agree": False}, cookie)[0], 400)
+        self.assertEqual(self.ask("POST", terms, {"version": "2027-01-01-2", "agree": True}, cookie)[0], 409)
+        directory.change(code, state="open", until=(today() - timedelta(days=1)).isoformat())
+        self.assertEqual(self.ask("POST", terms, {"version": shops.TERMS, "agree": True}, cookie)[0], 200, "also when the free days are over")
+        self.assertEqual(self.ask("GET", terms, cookie=cookie)[1], {})
+        self.assertEqual([(row["version"], row["how"]) for row in directory.accepted(code)], [(shops.TERMS, "sign_in"), ("2027-01-01-2", "sign_up")])
+        self.assertEqual(self.ask("GET", f"/terms-history/{shops.TERMS}.json")[1]["version"], shops.TERMS)
+        self.assertEqual(self.ask("GET", "/terms-history/index.json", host="admin.test")[1][-1]["version"], shops.TERMS)
+        self.assertEqual(self.ask("GET", "/terms-history/../terms.json")[0], 404)
+        with directory.connect() as db:  # a list from before acceptances were kept
+            db.execute("DELETE FROM acceptances")
+        self.assertEqual([(row["version"], row["how"], row["words"]) for row in shops.Directory(directory.path).accepted(code)], [(shops.TERMS, "sign_up", None)])
+
+    def test_the_words_of_this_version_are_kept(self):
+        """After a change of the terms: set a new TERMS and run terms-history.mjs."""
+        kept = json.loads((shops.TERMS_KEPT / f"{shops.TERMS}.json").read_text())
+        now = subprocess.run(["node", "--input-type=module", "-e", "import { readFileSync as r } from 'node:fs'; const { words } = await import('./terms-history.mjs'); console.log(JSON.stringify(words(r('pages/terms.html', 'utf8'), r('pages/signup.html', 'utf8'))))"],
+                             cwd=shops.ROOT, capture_output=True, check=True, text=True).stdout
+        self.assertEqual({**kept, "pages": kept["pages"][:1]}, {"version": shops.TERMS, **json.loads(now)})
 
     def test_many_tries_from_one_place_are_stopped(self):
         answers = [self.sign_up(f"Shop {n}", owner="Asha")[0] for n in range(12)]

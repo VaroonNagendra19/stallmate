@@ -6,6 +6,7 @@ approve them on the admin page, which answers only at its own address. Nothing o
 import argparse
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -32,11 +33,15 @@ TRIAL_DAYS = 15
 CONSOLE_SESSION = 8 * 60 * 60
 CONSOLE_PASSWORD = 12
 RESET_HOURS = 24
-TERMS = "2027-01-02.2"  # change this when the wording of pages/terms.html changes
+# Change this when the wording of pages/terms.html or pages/signup.html changes, then run terms-history.mjs: every owner is then asked to accept it.
+TERMS = "2027-01-02.2"
+TERMS_KEPT = ROOT / "pages/terms-history"
+TERMS_WORDS = next(row["words"] for row in json.loads((TERMS_KEPT / "index.json").read_text()) if row["version"] == TERMS)
+TERMS_NOTICE = 15  # days an owner may put it off, counted from the first time they are asked
 CODE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PAGES = {"/": "home.html", "/signup": "signup.html", "/reset": "reset.html", "/terms": "terms.html",
-         "/pages.css": "pages.css", "/pages.js": "pages.js"}
-CONSOLE_PAGES = {"/": "console.html", "/admin.js": "admin.js", "/console.js": "look/console.js", "/look.js": "look/look.js", "/look.css": "look/look.css"}
+         "/pages.css": "pages.css", "/pages.js": "pages.js", "/terms.js": "look/terms.js"}
+CONSOLE_PAGES = {"/": "console.html", "/admin.js": "admin.js", "/console.js": "look/console.js", "/terms.js": "look/terms.js", "/look.js": "look/look.js", "/look.css": "look/look.css"}
 # This page's own password has no second step, so on our server it is off: everyone comes from the team's one sign-in, which asks for a code.
 PASSWORD = os.environ.get("PASSWORD_SIGN_IN") != "off"
 HELP_PAGES = {"/help": "help.html", "/help.js": "help.js"}
@@ -91,6 +96,12 @@ class Directory:
                 );
                 CREATE TABLE IF NOT EXISTS events (time TEXT NOT NULL, code TEXT NOT NULL, what TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS console (id INTEGER PRIMARY KEY CHECK (id=1), salt BLOB NOT NULL, digest BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS acceptances (code TEXT NOT NULL, version TEXT NOT NULL, time TEXT NOT NULL, who TEXT NOT NULL, email TEXT NOT NULL,
+                    ip TEXT, browser TEXT, how TEXT NOT NULL, words TEXT, PRIMARY KEY (code, version));
+                CREATE TABLE IF NOT EXISTS asked (code TEXT NOT NULL, version TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY (code, version));
+                -- those who signed up before this list was kept
+                INSERT INTO acceptances SELECT code, terms, terms_time, owner, email, terms_ip, terms_browser, 'sign_up', NULL FROM shops s
+                    WHERE NOT EXISTS (SELECT 1 FROM acceptances a WHERE a.code=s.code);
             """)
 
     def connect(self):
@@ -115,6 +126,22 @@ class Directory:
         with self.connect() as db:
             db.execute(f"INSERT INTO shops ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
         self.note(row["code"], "Signed up")
+
+    def accepted(self, code):
+        """Every version of the terms this shop accepted, the newest first."""
+        with closing(self.connect()) as db:
+            return [dict(row) for row in db.execute("SELECT version, time, who, email, ip, browser, how, words FROM acceptances WHERE code=? ORDER BY time DESC, rowid DESC", (code,))]
+
+    def accept(self, code, who, email, ip, browser, how):
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO acceptances VALUES (?,?,?,?,?,?,?,?,?)", (code, TERMS, now, who, email, ip, browser, how, TERMS_WORDS))
+
+    def asked(self, code):
+        """The day this shop's owner was first asked to accept the terms in force."""
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO asked VALUES (?,?,?)", (code, TERMS, today().isoformat()))
+            return date.fromisoformat(db.execute("SELECT day FROM asked WHERE code=? AND version=?", (code, TERMS)).fetchone()[0])
 
     def change(self, code, what=None, **row):
         with self.connect() as db:
@@ -314,6 +341,8 @@ class ShopsHandler(Handler):
             return False
         if path in FONTS:
             self.send_bytes(200, FONTS[path].read_bytes(), MIME[".woff2"])
+        elif re.fullmatch(r"/terms-history/[\w-][\w.-]{0,40}\.json", path) and (TERMS_KEPT / path[15:]).exists():
+            self.reply(json.loads((TERMS_KEPT / path[15:]).read_text()))  # the words of each version: public, like the terms page
         elif path in pages:
             self.page(pages[path])
         else:
@@ -336,7 +365,7 @@ class ShopsHandler(Handler):
         state = standing(self.row)
         if state == "waiting":
             raise ClientError(403, "We are checking your new shop. You can start as soon as we approve it.", "waiting")
-        if state in ("ended", "paused") and self.command != "GET" and path not in ("/api/sales", "/api/passwords", "/api/help") and not path.startswith("/api/ask"):
+        if state in ("ended", "paused") and self.command != "GET" and path not in ("/api/sales", "/api/passwords", "/api/help", "/api/terms") and not path.startswith("/api/ask"):
             raise ClientError(402, self.closed(state), state)
 
     def closed(self, state):
@@ -367,7 +396,32 @@ class ShopsHandler(Handler):
             if not user:
                 raise ClientError(401, "Sign in to continue.")
             return self.reply(self.server.tickets.theirs(self.row["code"], self.asker(user), self.read_body() if self.command == "POST" else {}))
+        if url.path == "/api/terms" and self.command in ("GET", "POST"):
+            _, user = self.session()
+            if not user:
+                raise ClientError(401, "Sign in to continue.")
+            return self.reply(self.terms(user, self.read_body() if self.command == "POST" else None))
         super().answer(url)
+
+    def terms(self, user, body):
+        """What the owner still has to accept, and their yes. Cashiers are never asked."""
+        if user["role"] != "admin":
+            if body is not None:
+                raise ClientError(403, "Only the owner accepts the terms.")
+            return {}
+        directory, code = self.server.directory, self.row["code"]
+        kept = directory.accepted(code)
+        if any(row["version"] == TERMS for row in kept):
+            return {}
+        if body is not None:
+            if body.get("version") != TERMS:
+                raise ClientError(409, "The terms changed while this page was open. Open the page again.")
+            require(body.get("agree") is True, "Tick the box to agree to the terms.")
+            directory.accept(code, self.row["owner"], self.row["email"], self.client_ip(), self.headers.get("User-Agent", "")[:300], "sign_in")
+            directory.note(code, f"Accepted the terms of {TERMS}")
+            return {}
+        start = directory.asked(code) + timedelta(days=TERMS_NOTICE)
+        return {"version": TERMS, "last": kept[0]["version"] if kept else None, "from": start.isoformat(), "must": today() >= start, "company": self.row["name"]}
 
     def asker(self, user):
         owner = user["role"] == "admin"
@@ -403,6 +457,7 @@ class ShopsHandler(Handler):
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.server.directory.add(code=code, name=name, owner=owner, email=email, phone=phone, created=now, terms=TERMS, terms_time=now,
                                   terms_ip=self.client_ip(), terms_browser=self.headers.get("User-Agent", "")[:300])
+        self.server.directory.accept(code, owner, email, self.client_ip(), self.headers.get("User-Agent", "")[:300], "sign_up")
         shop = self.server.shop(code)
         shop.ledger.set_business(name)
         shop.passwords.update(shop.ledger.save_passwords({"admin": password}))
@@ -544,7 +599,7 @@ class ShopsHandler(Handler):
         if "money" not in parts:
             shop = {**{key: value for key, value in shop.items() if key != "price"}, "events": []}
         if not self.person.get("owner"):
-            shop = {key: value for key, value in shop.items() if key != "terms"}
+            shop = {key: value for key, value in shop.items() if key != "accepted"}
         return shop
 
     def hub(self):
@@ -579,7 +634,7 @@ class ShopsHandler(Handler):
             people = db.execute("SELECT COUNT(*) FROM cashiers WHERE active=1").fetchone()[0]
         return {**{key: row[key] for key in ("code", "name", "owner", "email", "phone", "created", "plan", "until")},
                 "price": plans.price(row), "limit": (plan_of(row) or {}).get("cashiers"),
-                "terms": {"version": row["terms"], "time": row["terms_time"], "ip": row["terms_ip"], "browser": row["terms_browser"]}, "state": standing(row), "cashiers": people, "lastSale": last, "events": self.server.directory.events(row["code"])}
+                "accepted": self.server.directory.accepted(row["code"]), "state": standing(row), "cashiers": people, "lastSale": last, "events": self.server.directory.events(row["code"])}
 
     def change_shop(self, body):
         code, step, directory = body.get("code"), body.get("action"), self.server.directory

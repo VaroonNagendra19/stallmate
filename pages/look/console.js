@@ -171,25 +171,59 @@ function Console(app) {
     };
   }
 
-  function terms(main) {
-    let q = ''; const box = el('div', { class: 'card scroll' });
-    main.replaceChildren(title('Terms accepted', 'Who agreed to the terms when they signed up.'), el('div', { class: 'card lk-bar side' }, find('Search company, name or email', v => { q = v.trim().toLowerCase(); redraw(); })), box);
+  // ── Terms accepted: one line for each company, every version it accepted, and the exact words, old and new ──
+  const HOW = { sign_up: 'At sign-up', sign_in: 'At sign-in, after the terms changed' }, NEWEST = { newest: ['Accepted the newest', 'ok'], older: ['Newest not accepted yet', 'wait'] };
+  let versions = [], which = 'all';
+  const loadVersions = async () => { if (!versions.length) versions = await (await fetch('/terms-history/index.json')).json(); };
+  const newest = c => c.accepted.some(a => a.version === versions.at(-1).version) ? 'newest' : 'older', printed = () => button('Print', () => window.print(), 'sm', 'download');
+  async function terms(main, id, version) {
+    await loadVersions();
+    if (version) return wording(main, id, version);
+    if (id) return termsOf(main, id);
+    let q = ''; const box = el('div', { class: 'card' }), pick = el('div'), search = find('Search company, name or email', v => { q = v.trim().toLowerCase(); redraw(); });
+    main.replaceChildren(title('Terms accepted', 'Who accepted which version of the terms. Click one to see the exact wording.'), el('div', { class: 'card lk-bar' }, pick, search), box);
     return () => {
-      const rows = companies.filter(c => c.terms && [c.name, c.owner, c.email].some(t => t?.toLowerCase().includes(q)));
-      box.replaceChildren(rows.length ? el('table', { class: 'table' }, el('thead', {}, el('tr', {}, ['Company', 'Accepted by', 'Date and time', 'Version', 'IP address', 'Browser'].map(t => el('th', {}, t)))), el('tbody', {}, rows.map(c => el('tr', {}, el('td', {}, el('a', { class: 'link', href: link(c) }, c.name)), el('td', {}, c.owner, el('div', { class: 'soft small' }, c.email)), el('td', {}, when(c.terms.time)), el('td', {}, c.terms.version), el('td', {}, c.terms.ip || 'Not recorded'), el('td', { class: 'soft small' }, c.terms.browser || 'Not recorded')))))
-        : none('', companies.length ? 'Nothing matches.' : 'No companies yet.', 'terms'));
+      const all = companies.filter(c => c.accepted?.length), is = s => all.filter(c => newest(c) === s);
+      search.hidden = which === 'versions';
+      pick.replaceChildren(chips([['all', 'All', all.length], ...Object.entries(NEWEST).map(([k, [name]]) => [k, name, is(k).length]), ['versions', 'All versions', versions.length]], which, k => { which = k; redraw(); }));
+      if (which === 'versions') return box.replaceChildren(el('div', { class: 'lk-list' }, [...versions].reverse().map((v, i) => { const n = all.filter(c => c.accepted.some(a => a.version === v.version)).length;
+        return el('a', { class: 'lk-item', href: `#terms/-/${v.version}` }, el('div', {}, el('b', {}, `Version ${v.version}`), el('small', {}, `${i ? 'Older' : 'In use now'} · accepted by ${n ? many(n, 'company', 'companies') : 'nobody'}`)), icon('right')); })));
+      const rows = (which === 'all' ? all : is(which)).filter(c => [c.name, c.owner, c.email].some(t => t?.toLowerCase().includes(q)));
+      box.replaceChildren(rows.length ? el('div', { class: 'lk-list' }, rows.map(c => { const [top, ...older] = c.accepted; return el('a', { class: 'lk-item', href: `#terms/${encodeURIComponent(c.code)}` }, el('div', {}, el('b', {}, c.name), el('small', {}, `${top.who} · ${top.email}`)),
+        el('div', {}, when(top.time), el('small', {}, `Version ${top.version}${older.length ? ` and ${older.length} older` : ''}`)), pill(...NEWEST[newest(c)]), icon('right')); }))
+        : none('', all.length ? 'Nothing matches.' : 'No companies yet.', 'terms'));
     };
   }
+  function termsOf(main, code) {
+    const c = companies.find(x => x.code === code);
+    if (!c?.accepted?.length) return main.replaceChildren(back('#terms', 'Terms accepted'), el('div', { class: 'card' }, none('Nothing is recorded for this company')));
+    main.replaceChildren(el('div', { class: 'lk-between' }, back('#terms', 'Terms accepted'), printed()), title(c.name, `${c.code} · ${c.owner ?? ''} · signed up ${date(c.created)}`, pill(...NEWEST[newest(c)])),
+      newest(c) === 'older' && el('p', { class: 'lk-sub' }, `The owner is asked to accept version ${versions.at(-1).version} at each sign-in, and must accept it 15 days after the first time.`), el('h2', {}, 'Every version accepted'),
+      el('div', { class: 'card lk-list' }, c.accepted.map(a => el('a', { class: 'lk-item', href: `#terms/${encodeURIComponent(code)}/${a.version}` }, el('div', {}, el('b', {}, `Version ${a.version}`), el('small', {}, `${when(a.time)} · ${HOW[a.how]}`)), icon('right')))));
+  }
+  async function wording(main, code, version) {
+    const c = companies.find(x => x.code === code), i = c?.accepted?.findIndex(a => a.version === version) ?? -1, a = c?.accepted?.[i], known = versions.findIndex(v => v.version === version);
+    const earlier = a ? c.accepted[i + 1]?.version : versions[known - 1]?.version, body = el('div');
+    main.replaceChildren(...[el('div', { class: 'lk-between' }, back(a ? `#terms/${encodeURIComponent(code)}` : '#terms', a ? c.name : 'Terms accepted'), printed()), title(`Version ${version}`, a ? '' : known === versions.length - 1 ? 'In use now' : 'An older version'),
+      a && el('div', { class: 'card pad' }, facts([['Accepted by', `${a.who} · ${a.email}`], ['Company', `${c.name} · ${c.code}`], ['Date and time', when(a.time)], ['Where', HOW[a.how]], ['IP address', a.ip || 'Not recorded'], ['Browser', a.browser || 'Not recorded']])), body].filter(Boolean));
+    const now = await Terms.words(version), old = earlier && await Terms.words(earlier).catch(() => null), same = !a?.words || a.words === versions[known]?.words; let see = 'words';
+    const lines = l => l.map(t => el('p', { class: t.startsWith('•') ? 'in' : '' }, t));
+    const draw = () => body.replaceChildren(...[old && tabs([['words', 'Full wording'], ['changes', `What changed since ${earlier}`]], see, id => { see = id; draw(); }),
+      ...(see === 'changes' ? changed(Terms.changes(old, now)) : [el('p', { class: same ? 'lk-sub' : 'wrong' }, !same ? 'This wording is not the one in the record. Do not rely on it.' : a?.words ? 'The exact wording of that day, checked against the record.' : `The wording of this version, kept from ${app.name}'s own code.`),
+        ...Terms.whole(now).map(p => el('details', { class: 'card lk-words', open: true }, el('summary', {}, p.title), el('div', {}, lines(p.text.split('\n')))))])].filter(Boolean));
+    draw();
+  }
+  const changed = list => list.length ? list.map(c => el('div', { class: 'card pad lk-words' }, el('b', {}, [c.page, c.place].filter(Boolean).join(': ')), ...[['Before', c.before, 'old'], ['Now', c.now, 'new']].flatMap(([name, lines, look]) => lines.length ? [el('small', {}, name), ...lines.map(l => el('p', { class: look }, l))] : []))) : [el('p', { class: 'lk-sub' }, 'The words are the same.')];
 
   // ── Moving between the pages ──
   const NAV = () => [may('money') && { id: 'overview', name: 'Overview', short: 'Home', icon: 'overview' }, { id: 'companies', name: 'Companies', icon: 'companies' }, may('support') && { id: 'support', name: 'Support', icon: 'support' },
     may('money') && { id: 'revenue', name: 'Plans & revenue', short: 'Revenue', icon: 'rupee' }, me.owner && { id: 'terms', name: 'Terms accepted', short: 'Terms', icon: 'terms' }].filter(Boolean);
   async function go() {
     if (!me) return;
-    const nav = NAV(), [at, id] = location.hash.slice(1).split('/').map(decodeURIComponent), here = at === 'help' ? 'support' : nav.some(n => n.id === at) ? at : nav[0].id, now = ++page;
+    const nav = NAV(), [at, id, more] = location.hash.slice(1).split('/').map(decodeURIComponent), here = at === 'help' ? 'support' : nav.some(n => n.id === at) ? at : nav[0].id, now = ++page;
     frame.on(here); scrollTo(0, 0);
     try {
-      const draw = await (id ? { companies: one, support: (m, x) => ticket(m, Number(x)) }[here] : { overview, companies: list, support, revenue, terms }[here])?.(frame.main, id);
+      const draw = await (id ? { companies: one, support: (m, x) => ticket(m, Number(x)), terms }[here] : { overview, companies: list, support, revenue, terms }[here])?.(frame.main, id, more);
       if (now === page && draw) { redraw = draw; if (!(here === 'support' && id)) { draw(); Promise.all([load(), loadTickets()]).then(() => { if (now === page && me) redraw(); }).catch(() => {}); } }
     } catch (e) { if (now === page && me) frame.main.replaceChildren(el('p', { class: 'wrong' }, e.message)); }
   }

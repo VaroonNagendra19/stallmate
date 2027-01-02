@@ -79,7 +79,8 @@ finally:
     with directory.connect() as db:
         for code in made:
             db.execute("DELETE FROM shops WHERE code=?", (code,))
-            db.execute("DELETE FROM events WHERE code=?", (code,))
+            for table in ("events", "acceptances", "asked"):
+                db.execute(f"DELETE FROM {table} WHERE code=?", (code,))
             shutil.rmtree(folder / "shops" / code, ignore_errors=True)
 for code in made:
     expect("test shop removed", ask("GET", f"/s/{code}/")[0], 404)

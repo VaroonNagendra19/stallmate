@@ -252,4 +252,14 @@ details>summary{cursor:pointer}
 @media(max-width:639px){.lk-bar .lk-between{flex-direction:column;align-items:stretch}}
 @media(min-width:1280px){.lk-plans{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
-@media print{.lk-side,.lk-top,.lk-tabs{display:none}}
+@media print{.lk-side,.lk-top,.lk-tabs,.lk-page-tabs,.lk-main .back,.lk-main .back+button{display:none}}
+/* the words of the terms */
+.lk-words{margin-top:12px;font-size:14px;line-height:22px}
+.lk-words>summary{padding:14px 20px;font-weight:600;cursor:pointer}
+.lk-words>div{padding:0 20px 16px}
+.lk-words p{margin-top:8px;overflow-wrap:anywhere}
+.lk-words p.in{padding-left:16px}
+.lk-words small{display:block;margin-top:10px;font-weight:600;color:var(--s500)}
+.lk-words p.old,.lk-words p.new{margin-top:4px;padding:4px 10px;border-radius:8px}
+.lk-words p.old{background:var(--red50);color:var(--red7)}
+.lk-words p.new{background:#ecfdf5;color:#047857}

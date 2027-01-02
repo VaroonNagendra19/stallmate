@@ -1081,6 +1081,11 @@ for (const tab of document.querySelectorAll('nav button')) {
     await openView(tab.dataset.view);
   }));
 }
+/** A shop of other companies: its owner is asked to accept new terms after signing in. Cashiers, and our own shop, never see it. */
+async function askTerms() {
+  await import('/terms.js');
+  await Terms.ask({ get: () => api('terms'), send: body => api('terms', body), more: 'https://zoftiq.com/disclaimers.html#stallmate', out: () => byId('sign-out').click() });
+}
 /** Where the shop stands: new and waiting for approval, in its free days, or over. Our own shop has none of this. */
 let standingView = null;
 function showStanding(next, signedIn) {
@@ -1104,6 +1109,7 @@ function showStanding(next, signedIn) {
   byId('help-banner').hidden = !where || where === 'waiting';
   // A new shop has nothing to open yet.
   if (signedIn && where === 'waiting') byId('ask').hidden = byId('register').hidden = byId('sidebar').hidden = byId('menu').hidden = true;
+  if (signedIn && admin && where && where !== 'waiting') askTerms().catch(() => {});   // without internet it is asked the next time
   return where !== 'waiting';
 }
 byId('standing-again').addEventListener('click', () => location.reload());
@@ -1157,6 +1163,7 @@ byId('login-form').addEventListener('submit', event => {
     const body = { role: form.elements.role.value, password: form.elements.password.value };
     if (body.role === 'cashier') body.name = form.elements.name.value;
     const data = await api('login', body);
+    sessionStorage.removeItem('terms-later');   // a new sign-in asks again
     form.reset();
     toggleLoginName();
     await keepSession(data);
