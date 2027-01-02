@@ -102,6 +102,7 @@ a.lk-item:hover{background:var(--s50)}
 a.lk-item:first-child{border-radius:16px 16px 0 0}
 a.lk-item:last-child{border-radius:0 0 16px 16px}
 a.lk-item:only-child{border-radius:16px}
+a.lk-item.card{border-radius:16px}
 .lk-item>div{min-width:0;flex:1}
 .lk-item b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lk-item small{display:block;font-size:14px;color:var(--s500)}
