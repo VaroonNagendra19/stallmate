@@ -148,7 +148,7 @@ const Look = (() => {
     const link = (n, kids) => el('a', { href: `#${n.id}`, 'data-at': n.id }, icon(n.icon), kids);
     const groups = [...Map.groupBy ? Map.groupBy(nav, n => n.group ?? team) : nav.reduce((m, n) => m.set(n.group ?? team, [...(m.get(n.group ?? team) ?? []), n]), new Map())];
     const shown = nav.slice(0, nav.length > 5 ? 4 : 5), rest = nav.filter(n => !shown.includes(n));
-    const more = rest.length && el('dialog', { class: 'lk-more', onclick: e => { if (e.target === more || e.target.closest('a')) more.close(); } }, el('div', { class: 'lk-between' }, el('b', {}, 'More'), el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => more.close() }, icon('x'))),
+    const more = rest.length > 0 && el('dialog', { class: 'lk-more', onclick: e => { if (e.target === more || e.target.closest('a')) more.close(); } }, el('div', { class: 'lk-between' }, el('b', {}, 'More'), el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', onclick: () => more.close() }, icon('x'))),
       groups.map(([g, items]) => items.some(n => rest.includes(n)) && [el('div', { class: 'lk-head' }, g), el('div', { class: 'lk-grid' }, items.filter(n => rest.includes(n)).map(n => link(n, [n.name, number(n.id)])))]));
     const list = el('div', { class: 'lk-menu', role: 'menu', hidden: true }, el('div', {}, el('b', {}, user.name), user.email && el('small', {}, user.email)),
       menu.map(([pic, text, go]) => typeof go === 'string' ? el('a', { role: 'menuitem', href: go }, icon(pic), text) : el('button', { type: 'button', role: 'menuitem', onclick: () => { shut(); go(); } }, icon(pic), text)),
