@@ -267,7 +267,7 @@
       <button type="button" class="banner" data-open="discount-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18L18 6"/><circle cx="7.5" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/></svg><span><strong>Cashier discount limit</strong><small id="discount-banner"></small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="invoice-settings" data-admin data-zoho hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h12v17l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg><span><strong>Zoho invoices</strong><small id="invoice-banner"></small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" id="download-backup"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg><span><strong>Download a backup</strong><small>Save a copy of all sales away from the server</small></span><i aria-hidden="true">›</i></button>
-      <button type="button" class="banner" data-open="chat-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 10.5h.01M12 10.5h.01M16 10.5h.01"/></svg><span><strong>Help chat</strong><small id="chat-banner">What the chat may do and see</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="chat-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 10.5h.01M12 10.5h.01M16 10.5h.01"/></svg><span><strong>AI</strong><small id="chat-banner">Add your AI key and choose who can use it</small></span><i aria-hidden="true">›</i></button>
       <a class="banner" id="help-banner" href="./help" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM10 8.6a2 2 0 1 1 2.6 2c-.4.2-.6.5-.6.9M12 13.6v.1"/></svg><span><strong>Help</strong><small>Ask us a question and read our answers</small></span></a>
     </div>
   </section>
@@ -318,10 +318,11 @@
   </section>
   <section id="chat-settings" class="panel settings" data-parent="settings" hidden>
     <button type="button" class="back" data-open="settings">‹ Settings</button>
-    <h2>Help chat</h2>
-    <p>Press Ask at the top of any page. It finds the steps. With an AI key it also answers in your words.</p>
+    <h2>AI</h2>
+    <p>You add one key. Your staff press Ask at the top of any page and get answers.</p>
+    <button type="button" id="chat-key" class="primary">Add or change the AI key</button>
     <form id="chat-form" class="fields">
-      <label class="check"><input type="checkbox" name="ownAi"> <span><strong>People may use their own AI key</strong><small>The admin's key works for everyone in the shop. A cashier can also add their own. What they type and our help text go to the AI company of that key.</small></span></label>
+      <label class="check"><input type="checkbox" name="ownAi"> <span><strong>AI answers</strong><small>When this is off, Ask only finds the steps in the help.</small></span></label>
       <label class="check"><input type="checkbox" name="records"> <span><strong>The chat may answer from the shop's records</strong><small>Such as “How much did I sell today?”. What an answer needs is then sent to the AI company of the key in use: products, prices, stock, sales totals, cashiers' names and stall names, only what their login can see. Never customers' names, phone numbers or emails. Gemini never gets any of it.</small></span></label>
       <button type="submit" class="primary">Save</button>
     </form>

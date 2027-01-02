@@ -20,7 +20,7 @@ const told = item => item.kind === 'change' ? '(StallMate showed a card for this
   : item.kind === 'support' ? '(A message to support was ' + (item.state === 'sent' ? 'sent' : 'shown') + '.)' : '(StallMate answered this itself.)';
 
 export function helpChat({ byId, element, api, openView, currentView, isAdmin, localProducts, changed }) {
-  let help, busy = false, keyForm = false, ownKey = false, generation = 0, chosen = 'groq';
+  let help, busy = false, keyForm = false, generation = 0, chosen = 'groq';
   let lines = [];
   const open = byId('ask');
   const make = (tag, props, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children.filter(Boolean)); return node; };
@@ -190,14 +190,14 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
       admin && 'Where do I change the shop name?', 'How do I add a stall?', 'How do I print a receipt?', !admin && 'How do I bill without internet?'].filter(Boolean).slice(0, 4);
     parts.push(make('div', { className: 'ask-tries' }, ...tries.map(text => press(text, () => void ask(text)))));
     if (allowed && !ai) {
-      parts.push(make('div', { className: 'ask-card' }, element('h3', 'Get answers in your own words'),
-        element('p', 'Now this finds the steps by search. ' + (admin ? 'Connect an AI key once, free or paid, and everyone in the shop can ask in their own words.' : 'When the admin connects an AI key, everyone here can ask in their own words. You can also connect a key of your own.')),
-        make('div', { className: 'controls' }, press('Connect an AI key', () => { keyForm = true; draw(); }, 'primary'))));
+      parts.push(make('div', { className: 'ask-card' }, element('h3', 'Get full answers'),
+        element('p', 'Now this only searches the help. ' + (admin ? 'Add an AI key once, and you and your staff get full answers.' : 'For full answers, the admin needs to add an AI key.')),
+        admin && make('div', { className: 'controls' }, press('Add an AI key', () => { keyForm = true; draw(); }, 'primary'))));
     }
     if (allowed && ai) {
       parts.push(element('small', records && !ai.records ? ai.label + ' may learn from what it is sent, so it gets none of the shop\'s records. For those, connect ' + providers.filter(p => p.records).map(p => p.label + (p.free ? ' (free)' : '')).join(', ').replace(/, ([^,]*)$/, ' or $1') + '.'
-        : !records && admin ? 'It does not see your sales or stock. You can allow that under Settings, Help chat.' : ''),
-      make('div', { className: 'controls' }, press('AI key', () => { keyForm = true; draw(); }), admin && goTo({ label: 'Help chat settings', view: 'chat-settings' })));
+        : !records && admin ? 'It does not see your sales or stock. You can allow that under Settings, AI.' : ''),
+      make('div', { className: 'controls' }, press('AI key', () => { keyForm = true; draw(); }), admin && goTo({ label: 'AI settings', view: 'chat-settings' })));
     }
     return parts;
   }
@@ -208,27 +208,27 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
     const choose = make('select', {}, ...providers.map(entry => new Option(entry.label + (entry.free ? ' (free keys)' : ''), entry.id, false, entry.id === chosen)));
     choose.addEventListener('change', () => { chosen = choose.value; keyState.error = ''; draw(); });
     const back = press('‹ Back', () => { keyForm = false; keyState.error = ''; draw(); }, 'plain');
-    if (ai && !ai.own && !ownKey) {
-      return [back, make('div', { className: 'ask-card' }, element('h3', 'The shop\'s ' + ai.label + ' key is connected'), element('p', 'You can ask now. You need no key.'),
-        make('div', { className: 'controls' }, press('Use a key of my own', () => { ownKey = true; draw(); }), press('Done', () => { keyForm = false; draw(); })))];
+    if (ai && !ai.own) {
+      return [back, make('div', { className: 'ask-card' }, element('h3', 'Ready to use'), element('p', 'Your shop has already set this up. Type your question.'),
+        make('div', { className: 'controls' }, press('Done', () => { keyForm = false; draw(); })))];
     }
     if (ai?.own) {
       return [back, make('div', { className: 'ask-card' }, element('h3', ai.label + ' is connected'), element('p', 'Your key is kept locked on the server. Nobody can see it again, not even you.'),
-        isAdmin() && element('p', ai.shop ? 'Everyone in the shop can ask with it, and your AI account pays. No other shop can use it.' : 'Only you can ask with it.'),
-        isAdmin() && make('div', { className: 'controls' }, press(ai.shop ? 'Keep it only for me' : 'Let everyone use it', () => doing(keyState, async () => { Object.assign(help, await post('key', { share: !ai.shop })); }))),
-        make('div', { className: 'controls' }, press('Remove my key', () => doing(keyState, async () => { Object.assign(help, await post('key', { remove: true })); })), press('Done', () => { keyForm = false; draw(); })), problem(keyState))];
+        isAdmin() && element('p', 'Who can use it?'),
+        isAdmin() && make('div', { className: 'controls' }, ...[[true, 'Everyone in my shop'], [false, 'Only me']].map(([on, label]) => press((ai.shop === on ? '✓ ' : '') + label, () => doing(keyState, async () => { Object.assign(help, await post('key', { share: on })); }), ai.shop === on ? 'primary' : ''))),
+        make('div', { className: 'controls' }, press('Remove the key', () => doing(keyState, async () => { Object.assign(help, await post('key', { remove: true })); })), press('Done', () => { keyForm = false; draw(); })), problem(keyState))];
     }
     const site = make('a', { href: p.keyPage, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open ' + p.site });
-    const fields = make('form', { className: 'ask-card' }, element('h3', 'Connect an AI key'), make('label', { textContent: 'Which AI' }, choose), p.note && element('small', p.note),
+    const fields = make('form', { className: 'ask-card' }, element('h3', 'Add an AI key'), make('label', { textContent: 'Which AI' }, choose), p.note && element('small', p.note),
       make('ol', {}, make('li', {}, site, ' and sign in.'), element('li', 'Make a new API key and copy it. A paid chat plan is not a key.'), element('li', 'Paste it here.')),
       make('label', { textContent: 'Your key' }, input),
-      element('small', (isAdmin() ? 'Everyone in the shop can ask with this key, and your AI account pays. No other shop can use it. ' : 'This key is only for you. ') + 'What you type in this chat, its earlier answers and the help text go to ' + p.company + ', under its own terms.'
+      element('small', (isAdmin() ? 'Once added, everyone in the shop can press Ask. They don\'t need a key, and they can\'t see yours. Other shops can\'t use it. The cost goes to your AI account. ' : 'Only you can use this key. ') + 'What you type in this chat, its earlier answers and the help text go to ' + p.company + ', under its own terms.'
         + (help.records && p.records ? ' The admin also allows answers from the shop\'s records: products, prices, stock, sales totals, cashiers\' names and stall names. Never customers\' details.' : '')),
       make('div', { className: 'controls' }, make('button', { textContent: 'Connect', className: 'primary', disabled: busy })), problem(keyState));
     fields.addEventListener('submit', event => {
       event.preventDefault();
       const value = input.value;
-      if (value.trim()) void doing(keyState, async () => { Object.assign(help, await post('key', { provider: p.id, key: value })); keyForm = ownKey = false; });
+      if (value.trim()) void doing(keyState, async () => { Object.assign(help, await post('key', { provider: p.id, key: value })); keyForm = false; });
     });
     return [back, fields];
   }
@@ -239,7 +239,7 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
     again.hidden = !lines.length || keyForm;
     form.hidden = keyForm;
     send.disabled = busy || !help?.topics;
-    under.textContent = !help?.topics ? '' : help.allowed && help.ai ? (help.ai.shop ? 'With the shop\'s ' : 'With your own ') + help.ai.label + ' key' : 'Finds the steps in the help';
+    under.textContent = !help?.topics ? '' : help.allowed && help.ai ? 'Answers by ' + help.ai.label : 'Finds the steps in the help';
     const held = list.contains(document.activeElement);
     list.replaceChildren(...(!help ? [element('p', 'Opening…')] : help.failed ? [element('p', help.failed, 'ask-error')] : keyForm ? key()
       : [...(lines.length ? [] : start()), ...lines.map((line, index) => drawLine(line, index === lines.length - 1)), ...(busy ? [element('p', 'Looking…')] : [])]));
@@ -256,7 +256,9 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
   open.addEventListener('click', () => { if (panel.hidden) void show(); else shut(); });
   panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); shut(); } });
 
-  // ---- Settings, Help chat ----
+  byId('chat-key').addEventListener('click', async () => { if (panel.hidden) await show(); keyForm = true; draw(); });
+
+  // ---- Settings, AI ----
   const settings = byId('chat-form');
   async function loadSettings() {
     // Held until they are known, so a late answer never replaces what was ticked.
@@ -265,7 +267,7 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
     for (const field of settings.elements) field.disabled = false;
     settings.elements.ownAi.checked = found.allowed;
     settings.elements.records.checked = found.records;
-    byId('chat-banner').textContent = !found.allowed ? 'Own AI is switched off' : found.records ? 'May answer from your records' : 'Does not see your records';
+    byId('chat-banner').textContent = !found.allowed ? 'AI answers are off' : found.records ? 'May answer from your records' : 'Does not see your records';
   }
   async function saveSettings() {
     Object.assign(help ?? {}, await post('allow', { own: settings.elements.ownAi.checked, records: settings.elements.records.checked }));
