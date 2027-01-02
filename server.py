@@ -20,7 +20,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
+import plans
+import threadline
 import zoho
+from helpchat.chat import Chat, Keys, Problem
 
 ROOT = Path(__file__).resolve().parent
 INDIA = timezone(timedelta(hours=5, minutes=30))
@@ -33,7 +36,7 @@ STATIC = {
     "/": "index.html", "/index.html": "index.html", "/app.js": "app.js",
     "/register.js": "register.js", "/store.js": "store.js", "/scanner.js": "scanner.js",
     "/style.css": "style.css", "/sw.js": "sw.js",
-    "/label.js": "label.js", "/stalls.js": "stalls.js",
+    "/label.js": "label.js", "/stalls.js": "stalls.js", "/chat.js": "chat.js", "/chat.css": "chat.css",
     **{f"/fonts/poppins-{weight}.woff2": f"fonts/poppins-{weight}.woff2" for weight in (400, 500, 600)},
     **{f"/{path}": path for path in (
         "node_modules/tesseract.js/dist/tesseract.esm.min.js", "node_modules/tesseract.js/dist/worker.min.js",
@@ -168,13 +171,25 @@ class Ledger:
                     salt BLOB NOT NULL, digest BLOB NOT NULL, active INTEGER NOT NULL DEFAULT 1
                 );
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS products (
+                    sku TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL, barcode TEXT NOT NULL DEFAULT '', price INTEGER NOT NULL,
+                    stock INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, added TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS stock_moves (id TEXT PRIMARY KEY, sku TEXT NOT NULL, delta INTEGER NOT NULL, time TEXT NOT NULL, who TEXT NOT NULL);
             """)
+            # The shop's own name came later. A ledger already in use then belongs to The Slow Life Co. and stays as it was.
+            named = db.execute("SELECT 1 FROM meta WHERE key='business'").fetchone()
+            used = not named and db.execute("SELECT 1 FROM credentials WHERE role='admin'").fetchone()
+            if not named:
+                db.executemany("INSERT INTO meta VALUES (?, ?)", (("business", ""), ("receipt_prefix", "SM")))
             # Older versions had one shared cashier password. Keep it working as a cashier named "Cashier".
             legacy = db.execute("SELECT salt, digest FROM credentials WHERE role='cashier'").fetchone()
             if legacy:
                 if not db.execute("SELECT 1 FROM cashiers").fetchone():
                     db.execute("INSERT INTO cashiers (id, name, salt, digest) VALUES (?, 'Cashier', ?, ?)", (str(uuid4()), *legacy))
                 db.execute("DELETE FROM credentials WHERE role='cashier'")
+        if used:
+            self.keep_tslc()
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
@@ -217,6 +232,76 @@ class Ledger:
     def set_max_discount(self, percent):
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO meta VALUES ('max_discount', ?)", (str(percent),))
+
+    def business(self):
+        """The shop's name on screens and receipts ("" until it is set), and what its receipt numbers start with."""
+        with self.connect() as db:
+            found = dict(db.execute("SELECT key, value FROM meta WHERE key IN ('business', 'receipt_prefix')"))
+        return {"business": found.get("business", ""), "receiptPrefix": found.get("receipt_prefix", "SM")}
+
+    def keep_tslc(self):
+        """The Slow Life Co.'s own POS: its name, and receipt numbers that match its invoices in Zoho."""
+        with self.connect() as db:
+            db.executemany("INSERT OR REPLACE INTO meta VALUES (?, ?)", (("business", "The Slow Life Co."), ("receipt_prefix", "TSLC")))
+
+    def set_business(self, name):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('business', ?)", (name,))
+
+    # ---- products kept in the POS, for a shop without Zoho. Every device shares them. ----
+
+    def products(self):
+        with self.connect() as db:
+            return [dict(zip(("sku", "name", "barcode", "price", "stock", "added"), row)) for row in db.execute(
+                "SELECT sku, name, barcode, price, stock, added FROM products WHERE active=1 ORDER BY name COLLATE NOCASE")]
+
+    def save_products(self, entries, who, *, new=False):
+        """Add products, or with new=False also change ones that are there. Stock is set when an entry has it."""
+        now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for entry in entries:
+                sku = entry["sku"]
+                row = db.execute("SELECT stock, active FROM products WHERE sku=?", (sku,)).fetchone()
+                if new and row and row[1]:
+                    raise ClientError(409, f"The SKU {sku} is already used.")
+                if entry["barcode"]:
+                    other = db.execute("SELECT name FROM products WHERE barcode=? AND sku<>? AND active=1", (entry["barcode"], sku)).fetchone()
+                    if other:
+                        raise ClientError(409, f"The barcode {entry['barcode']} is already used by {other[0]}.")
+                # A product taken off the list and added again starts afresh.
+                before = row[0] if row and row[1] else 0
+                stock = entry["stock"] if entry["stock"] is not None else before
+                db.execute("""
+                    INSERT INTO products (sku, name, barcode, price, stock, active, added) VALUES (?, ?, ?, ?, ?, 1, ?)
+                    ON CONFLICT(sku) DO UPDATE SET name=excluded.name, barcode=excluded.barcode, price=excluded.price, stock=excluded.stock,
+                        added=CASE WHEN active=1 THEN added ELSE excluded.added END, active=1
+                """, (sku, entry["name"], entry["barcode"], entry["price"], stock, now))
+                if stock != before:
+                    db.execute("INSERT INTO stock_moves VALUES (?, ?, ?, ?, ?)", (str(uuid4()), sku, stock - before, now, who))
+
+    def move_stock(self, move_id, sku, delta, who):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM stock_moves WHERE id=?", (move_id,)).fetchone():
+                return  # the same press sent twice
+            row = db.execute("SELECT stock FROM products WHERE sku=? AND active=1", (sku,)).fetchone()
+            if not row:
+                raise ClientError(404, "That product is no longer on the list.")
+            if not 0 <= row[0] + delta <= 1_000_000:
+                raise ClientError(400, f"Only {row[0]} left. Stock has to stay between 0 and 1,000,000 units.")
+            db.execute("UPDATE products SET stock=stock+? WHERE sku=?", (delta, sku))
+            db.execute("INSERT INTO stock_moves VALUES (?, ?, ?, ?, ?)", (
+                move_id, sku, delta, datetime.now(timezone.utc).isoformat(timespec="milliseconds"), who))
+
+    def listed(self):
+        """Whether the shop ever kept its products here, even if all were removed since."""
+        with self.connect() as db:
+            return db.execute("SELECT 1 FROM products LIMIT 1").fetchone() is not None
+
+    def remove_product(self, sku):
+        with self.connect() as db:
+            db.execute("UPDATE products SET active=0 WHERE sku=?", (sku,))
 
     def has_sale(self, sale_id):
         with self.connect() as db:
@@ -276,13 +361,19 @@ class Ledger:
             """, (list_id, list_id, list_id)).fetchall()
         return [{"name": name, "waiting": waiting, "minutes": int((time.time() - seen) // 60), "selling": bool(selling)} for name, waiting, seen, selling in rows]
 
-    def add(self, sale, late=False):
-        """Keep a sale. "late" is one from a stall list that was closed before it arrived."""
+    def add(self, sale, late=False, *, own_stock=False):
+        """Keep a sale. "late" is one from a stall list that was closed before it arrived.
+
+        With own_stock its units leave the shared products, in the same step and only once."""
         payload = json.dumps(sale)
         with self.connect() as db:
-            db.execute("INSERT OR IGNORE INTO sales VALUES (?, ?, ?, ?)", (
+            added = db.execute("INSERT OR IGNORE INTO sales VALUES (?, ?, ?, ?)", (
                 sale["id"], sale["device"], self.day(sale["time"]), payload,
-            ))
+            )).rowcount
+            if added and own_stock:
+                # A sale from before a product was listed was never part of the stock counted then.
+                for line in sale["items"]:
+                    db.execute("UPDATE products SET stock=stock-? WHERE sku=? AND added<=?", (line["quantity"], line["sku"], sale["time"]))
             existing, = db.execute("SELECT payload FROM sales WHERE id=?", (sale["id"],)).fetchone()
             if sale.get("list"):
                 db.execute("INSERT OR IGNORE INTO stall_sales VALUES (?, ?, ?)", (sale["id"], sale["list"], int(late)))
@@ -342,7 +433,7 @@ class Ledger:
                 add(day, sale, line, 0, line["quantity"], -line["amount"])
         return list(totals.values())
 
-    def refund(self, body):
+    def refund(self, body, *, own_stock=False):
         sale_id, refund_id = uuid(body["saleId"]), uuid(body["id"])
         quantities, restock = body["quantities"], body["restock"]
         require(isinstance(quantities, dict) and type(restock) is bool)
@@ -375,6 +466,9 @@ class Ledger:
             timestamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
             refund = {"id": refund_id, "time": timestamp, "items": lines, "restock": restock, "total": sum(line["amount"] for line in lines)}
             db.execute("INSERT INTO refunds VALUES (?, ?, ?, ?)", (refund_id, sale_id, self.day(timestamp), json.dumps(refund)))
+            if own_stock and restock:
+                for line in lines:
+                    db.execute("UPDATE products SET stock=stock+? WHERE sku=?", (line["quantity"], line["sku"]))
 
     def restocks(self, device):
         with self.connect() as db:
@@ -386,21 +480,31 @@ class Ledger:
             ]
 
 
-class POSServer(ThreadingHTTPServer):
-    def __init__(self, port, ledger, zoho_sync=None, *, host="127.0.0.1", setup_code=None, zoho_config=None, trust_proxy=False):
-        super().__init__((host, port), Handler)
+class Shop:
+    """One shop: its ledger, connections, logins and plan. A server has one shop, or many (shops.py)."""
+
+    def open(self, ledger, zoho_sync=None, *, setup_code=None, zoho_config=None):
         self.setup_code = setup_code
         self.zoho_config = zoho_config
         self.connector = zoho.ZohoConnector(zoho_config) if zoho_config else None
         self.connecting = threading.Lock()
         self.selling = threading.Lock()  # stock is checked and the sale recorded as one step
-        self.trust_proxy = trust_proxy
         self.ledger = ledger
         self.zoho = zoho_sync
+        self.threadline = threadline.ThreadlineSync(ledger)
+        self.keys = Keys(Path(ledger.path).parent)  # people's own AI keys, for the help chat
         self.passwords = ledger.credentials()
         self.sessions = {}
         self.attempts = {}
         self.lock = threading.Lock()
+
+
+class POSServer(ThreadingHTTPServer, Shop):
+    def __init__(self, port, ledger, zoho_sync=None, *, host="127.0.0.1", setup_code=None, zoho_config=None, trust_proxy=False):
+        super().__init__((host, port), Handler)
+        self.trust_proxy = trust_proxy
+        self.plan = plans.current()
+        self.open(ledger, zoho_sync, setup_code=setup_code, zoho_config=zoho_config)
 
 
 def back_up_daily(ledger, folder):
@@ -419,6 +523,20 @@ def clean_name(value):
     return name
 
 
+def clean_product(row, number):
+    """One product as typed or from a spreadsheet row. Prices are in paise."""
+    where = f"Row {number}: " if number else ""
+    require(isinstance(row, dict), "Invalid request.")
+    text = {key: " ".join(str(row.get(key) or "").split()) for key in ("sku", "name", "barcode")}
+    require(0 < len(text["name"]) <= 120, where + "a product needs a name of up to 120 letters.")
+    require(0 < len(text["sku"]) <= 80, where + f"{text['name']} needs a SKU of up to 80 letters.")
+    require(len(text["barcode"]) <= 80, where + f"the barcode of {text['name']} is too long.")
+    require(integer(row.get("price"), 999_999_999), where + f"check the price of {text['name']}.")
+    stock = row.get("stock")
+    require(stock is None or integer(stock, 1_000_000), where + f"the stock of {text['name']} has to be a whole number from 0 to 1,000,000.")
+    return {**text, "price": row["price"], "stock": stock}
+
+
 def clean_password(value, shortest):
     require(isinstance(value, str) and value.strip(), "Enter a nonblank password.")
     require(len(value) >= shortest, f"Use a password of at least {shortest} characters.")
@@ -427,6 +545,17 @@ def clean_password(value, shortest):
 
 
 class Handler(BaseHTTPRequestHandler):
+    base = "/"  # where this shop's pages start
+    support_by = "mail"  # how a question reaches us. With many shops: "tickets"
+
+    @property
+    def shop(self):
+        return self.server
+
+    def standing(self):
+        """What the screens need to know about the shop's subscription. Nothing for our own shop."""
+        return {}
+
     def send_bytes(self, code, data, content_type, cookie=None):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
@@ -451,17 +580,17 @@ class Handler(BaseHTTPRequestHandler):
         except CookieError:
             return "", None
         token = jar["pos_session"].value if "pos_session" in jar else ""
-        with self.server.lock:
-            entry = self.server.sessions.get(token)
+        with self.shop.lock:
+            entry = self.shop.sessions.get(token)
             if entry is None or entry["expires"] <= time.monotonic():
-                self.server.sessions.pop(token, None)
+                self.shop.sessions.pop(token, None)
                 return token, None
             return token, {key: entry[key] for key in ("role", "id", "name")}
 
     def cookie(self, token, age):
         local = self.headers.get("Host") in (f"localhost:{self.server.server_port}", f"127.0.0.1:{self.server.server_port}")
         secure = "" if local else "; Secure"
-        return f"pos_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={age}{secure}"
+        return f"pos_session={token}; Path={self.base}; HttpOnly; SameSite=Strict; Max-Age={age}{secure}"
 
     def read_body(self):
         origin = self.headers.get("Origin", "")
@@ -484,8 +613,8 @@ class Handler(BaseHTTPRequestHandler):
         """Count a try before checking it. Limits are per caller, so a stranger cannot lock the owner out."""
         ip, now = self.client_ip(), time.monotonic()
         limits = {f"{name}|{ip}": 10, f"any|{ip}": 40, name: 300}
-        with self.server.lock:
-            attempts = self.server.attempts
+        with self.shop.lock:
+            attempts = self.shop.attempts
             for key in [key for key, times in attempts.items() if times[-1] <= now - 60]:
                 del attempts[key]
             recent = {key: [entry for entry in attempts.get(key, []) if entry > now - 60] for key in limits}
@@ -497,14 +626,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def forget_attempt(self, counted):
         own, limits, now = counted
-        with self.server.lock:
-            self.server.attempts.pop(own, None)
+        with self.shop.lock:
+            self.shop.attempts.pop(own, None)
             for key in limits:
-                times = self.server.attempts.get(key, [])
+                times = self.shop.attempts.get(key, [])
                 if now in times:
                     times.remove(now)
                 if not times:
-                    self.server.attempts.pop(key, None)
+                    self.shop.attempts.pop(key, None)
 
     def check_password(self, secret, password, attempt_key, error_status=401, message="Incorrect password."):
         counted = self.count_attempt(attempt_key)
@@ -520,21 +649,21 @@ class Handler(BaseHTTPRequestHandler):
             user, secret, key, message = {"id": "admin", "name": "Admin"}, None, "admin", "Incorrect password."
         else:
             name = clean_name(body.get("name"))
-            match = next((c for c in self.server.ledger.cashiers() if c["active"] and c["name"].lower() == name.lower()), None)
+            match = next((c for c in self.shop.ledger.cashiers() if c["active"] and c["name"].lower() == name.lower()), None)
             user = match and {"id": match["id"], "name": match["name"]}
             secret, key, message = match and match["secret"], "cashier:" + name.lower(), "Incorrect cashier name or password."
         if role == "admin":
-            secret = self.server.passwords.get("admin")
+            secret = self.shop.passwords.get("admin")
         self.check_password(secret, password, key, message=message)
-        with self.server.lock:
+        with self.shop.lock:
             now = time.monotonic()
-            self.server.sessions = {k: v for k, v in self.server.sessions.items() if v["expires"] > now and k != old_token}
+            self.shop.sessions = {k: v for k, v in self.shop.sessions.items() if v["expires"] > now and k != old_token}
             token = secrets.token_urlsafe(32)
-            self.server.sessions[token] = {"role": role, **user, "expires": now + SESSION_DURATION}
-        self.reply({"role": role, **user}, cookie=self.cookie(token, SESSION_DURATION))
+            self.shop.sessions[token] = {"role": role, **user, "expires": now + SESSION_DURATION}
+        self.reply({"role": role, **user, **plans.describe(self.shop.plan), **self.standing()}, cookie=self.cookie(token, SESSION_DURATION))
 
     def needs_setup(self):
-        return bool(self.server.setup_code) and "admin" not in self.server.passwords
+        return bool(self.shop.setup_code) and "admin" not in self.shop.passwords
 
     def first_setup(self, body):
         """A hosted POS has no console: the owner sets the first passwords here, with the one-time setup code."""
@@ -546,19 +675,19 @@ class Handler(BaseHTTPRequestHandler):
         name, password = clean_name(body.get("cashierName")), clean_password(body.get("cashierPassword"), CASHIER_PASSWORD)
         require(admin != password, "Use a cashier password that is different from the admin password.")
         self.count_attempt("setup")
-        if not hmac.compare_digest(code.strip().encode(), self.server.setup_code.encode()):
+        if not hmac.compare_digest(code.strip().encode(), self.shop.setup_code.encode()):
             raise ClientError(400, "That setup code is not right.")
-        with self.server.lock:
-            if "admin" in self.server.passwords:
+        with self.shop.lock:
+            if "admin" in self.shop.passwords:
                 raise ClientError(409, "This POS is already set up. Sign in.")
-            if not self.server.ledger.cashiers():
-                self.server.ledger.add_cashier(name, password)
-            self.server.passwords.update(self.server.ledger.save_passwords({"admin": admin}))
+            if not self.shop.ledger.cashiers():
+                self.shop.ledger.add_cashier(name, password)
+            self.shop.passwords.update(self.shop.ledger.save_passwords({"admin": admin}))
         self.reply({})
 
     def zoho_connection(self, body):
         """The admin's Connect Zoho Books screen."""
-        connector = self.server.connector
+        connector = self.shop.connector
         if not connector:
             raise ClientError(400, "Connect Zoho on the POS computer with --zoho-setup.")
         def text(key, limit=300):
@@ -578,53 +707,65 @@ class Handler(BaseHTTPRequestHandler):
             require(step == "finish")
             require(type(body.get("pricesIncludeGst")) is bool, "Say whether your Zoho prices include GST.")
             config = connector.config(text("location"), text("customer"), body["pricesIncludeGst"])
+            if self.shop.ledger.business()["receiptPrefix"] != "TSLC":
+                config.setdefault("item_name_prefix", "")  # another shop: every item, not only names starting with TSLC
             moved = connector.moves(config)
-            with self.server.connecting:
-                if moved and self.server.zoho and self.server.zoho.lists.all("making", "open", "closing"):
+            with self.shop.connecting:
+                if moved and self.shop.zoho and self.shop.zoho.lists.all("making", "open", "closing"):
                     raise ClientError(409, "Close the open stall lists first. They belong to the organisation and location in use now.")
-                summary = self.server.zoho.summary() if self.server.zoho else {"waiting": 0, "held": 0}
+                summary = self.shop.zoho.summary() if self.shop.zoho else {"waiting": 0, "held": 0}
                 waiting = summary["waiting"] + summary["held"]
                 if moved and waiting and body.get("leaveWaiting") is not True:
                     raise ClientError(409, f"{waiting} sale(s) have not reached Zoho yet. If you change the organisation or location now, "
                                       "they will not be sent; they will be listed for you to enter by hand.", "waiting")
                 # The old connection must be idle first, or a sale could be sent by both.
-                if self.server.zoho and not self.server.zoho.finish():
+                if self.shop.zoho and not self.shop.zoho.finish():
                     raise ClientError(503, "Zoho is still busy. Try again in a minute.")
                 zoho.save_config(connector.path, config)
-                sync = zoho.ZohoSync(zoho.load_config(connector.path), self.server.ledger)
+                sync = zoho.ZohoSync(zoho.load_config(connector.path), self.shop.ledger)
                 sync.start()
-                self.server.zoho = sync
+                self.shop.zoho = sync
                 connector.draft = None
             return self.reply(connector.describe())
         except zoho.ZohoError as error:
             raise ClientError(502 if error.retry else 400, str(error))
 
     def end_sessions(self, keep, user_id):
-        with self.server.lock:
-            self.server.sessions = {k: v for k, v in self.server.sessions.items() if k == keep or v["id"] != user_id}
+        with self.shop.lock:
+            self.shop.sessions = {k: v for k, v in self.shop.sessions.items() if k == keep or v["id"] != user_id}
 
     def confirm_admin(self, body, now_key):
         current = body.get("currentPassword")
         require(isinstance(current, str), "Enter the current admin password.")
-        self.check_password(self.server.passwords["admin"], current, now_key, error_status=400, message="Incorrect admin password.")
+        self.check_password(self.shop.passwords["admin"], current, now_key, error_status=400, message="Incorrect admin password.")
 
     def change_admin_password(self, body, token):
         password = clean_password(body.get("newPassword"), ADMIN_PASSWORD)
         self.confirm_admin(body, "change-password")
-        with self.server.lock:
-            self.server.passwords.update(self.server.ledger.save_passwords({"admin": password}))
+        with self.shop.lock:
+            self.shop.passwords.update(self.shop.ledger.save_passwords({"admin": password}))
         self.end_sessions(token, "admin")
         self.reply({})
 
     def find_cashier(self, cashier_id):
-        match = next((c for c in self.server.ledger.cashiers() if c["id"] == cashier_id), None)
+        match = next((c for c in self.shop.ledger.cashiers() if c["id"] == cashier_id), None)
         if match is None:
             raise ClientError(404, "Cashier not found.")
         return match
 
     def not_admin_password(self, password):
-        if verify_password(password, self.server.passwords["admin"]):
+        if verify_password(password, self.shop.passwords["admin"]):
             raise ClientError(400, "Use a cashier password that is different from the admin password.")
+
+    def needs_plan(self, part):
+        why = plans.missing(self.shop.plan, part)
+        if why:
+            raise ClientError(403, why)
+
+    def room_for_cashier(self):
+        plan = self.shop.plan
+        if plan and plan["cashiers"] is not None and sum(c["active"] for c in self.shop.ledger.cashiers()) >= plan["cashiers"]:
+            raise ClientError(403, f"The {plan['name']} plan has {plan['cashiers']} cashier logins. Turn one off, or move to a bigger plan.")
 
     def save_cashier(self, body):
         """Add a cashier, or for an existing id reset the password and/or turn the account on or off."""
@@ -632,7 +773,8 @@ class Handler(BaseHTTPRequestHandler):
         if cashier_id is None:
             name, password = clean_name(body.get("name")), clean_password(body.get("password"), CASHIER_PASSWORD)
             self.not_admin_password(password)
-            return self.reply({"id": self.server.ledger.add_cashier(name, password)})
+            self.room_for_cashier()
+            return self.reply({"id": self.shop.ledger.add_cashier(name, password)})
         cashier = self.find_cashier(uuid(cashier_id))
         password, active = body.get("password"), body.get("active")
         require(active is None or type(active) is bool)
@@ -640,15 +782,19 @@ class Handler(BaseHTTPRequestHandler):
             password = clean_password(password, CASHIER_PASSWORD)
             self.not_admin_password(password)
         require(password is not None or active is not None)
-        self.server.ledger.update_cashier(cashier["id"], password=password, active=active)
+        if active and not cashier["active"]:
+            self.room_for_cashier()
+        self.shop.ledger.update_cashier(cashier["id"], password=password, active=active)
         if password is not None or active is False:
             self.end_sessions(None, cashier["id"])
+        if active is False:
+            self.shop.keys.remove(cashier["id"])
         self.reply({})
 
     def stamp(self, sale, body, user):
         """Credit the sale to the cashier who rang it up, even if it uploads later under another sign-in."""
         claimed = body.get("cashierId")
-        known = {c["id"]: c["name"] for c in self.server.ledger.cashiers()}
+        known = {c["id"]: c["name"] for c in self.shop.ledger.cashiers()}
         known["admin"] = "Admin"
         if isinstance(claimed, str) and claimed in known:
             sale["cashier"] = {"id": claimed, "name": known[claimed]}
@@ -661,7 +807,7 @@ class Handler(BaseHTTPRequestHandler):
     def sale_problems(self, sale, user, stall_list=None):
         """What does not fit this sale, as (reason for the seller, note for the admin)."""
         problems = []
-        limit = self.server.ledger.max_discount()
+        limit = self.shop.ledger.max_discount()
         if user["role"] != "admin" and sale["discount"] * 100 > sale["subtotal"] * limit:
             problems.append((f"Cashiers can give a discount of up to {limit}%.", f"Discount above the {limit}% limit"))
         elif user["role"] != "admin":
@@ -669,9 +815,9 @@ class Handler(BaseHTTPRequestHandler):
                 if line.get("discount", 0) * 100 > line["price"] * line["quantity"] * limit:
                     problems.append((f"Cashiers can give a discount of up to {limit}% on {line['name']}.",
                                      f"Discount on {line['name']} above the {limit}% limit"))
-        sync = self.server.zoho
+        sync = self.shop.zoho
         if not sync:
-            return problems
+            return problems + self.own_stock_problems(sale)
         stall = str(sync.config["location_id"])
         known = {product["zoho"]: product for product in sync.catalog(everything=True)}
         listed = {row["zoho"]: row["left"] for row in sync.lists.figures(stall_list)} if stall_list else None
@@ -690,6 +836,49 @@ class Handler(BaseHTTPRequestHandler):
                                  f"{product['name']} sold at ₹{line['price'] / 100:.2f}; Zoho price ₹{product['price'] / 100:.2f}"))
         return problems
 
+    def own_stock_problems(self, sale):
+        known = {product["sku"].lower(): product for product in self.shop.ledger.products()}
+        problems = []
+        for line in sale["items"] if known else ():
+            product = known.get(line["sku"].lower())
+            if not product:
+                problems.append((f"{line['name']} is no longer on the product list.", f"{line['name']} was not on the product list"))
+                continue
+            left = max(product["stock"], 0)
+            if line["quantity"] > left:
+                problems.append((f"Only {left} of {product['name']} left. Another device may have sold it. Change the bill.",
+                                 f"Sold {line['quantity']} of {product['name']} with {left} in stock"))
+            if line["price"] != product["price"]:
+                problems.append((f"The price of {product['name']} has changed to ₹{product['price'] / 100:.2f}. Check the bill.",
+                                 f"{product['name']} sold at ₹{line['price'] / 100:.2f}; list price ₹{product['price'] / 100:.2f}"))
+        return problems
+
+    def change_products(self, body, user):
+        """The admin's product list, when no Zoho is connected."""
+        if self.shop.zoho:
+            raise ClientError(400, "Products come from Zoho. Change them there.")
+        action, ledger = body.get("action"), self.shop.ledger
+        if action in ("add", "import"):
+            rows = body.get("products")
+            require(isinstance(rows, list) and 0 < len(rows) <= 5000, "Add between 1 and 5,000 products at a time.")
+            entries = [clean_product(row, number if action == "import" else None) for number, row in enumerate(rows, 2)]
+            skus = [entry["sku"].lower() for entry in entries]
+            twice = next((sku for sku in skus if skus.count(sku) > 1), None) if len(set(skus)) < len(skus) else None
+            require(not twice, f"The SKU {twice} is there more than once.")
+            with self.shop.selling:
+                ledger.save_products(entries, user["name"], new=action == "add")
+        elif action == "move":
+            require(type(body.get("delta")) is int and body["delta"], "Enter how many units to add, or a minus number to take away.")
+            require(isinstance(body.get("sku"), str))
+            with self.shop.selling:
+                ledger.move_stock(uuid(body["id"]), body["sku"], body["delta"], user["name"])
+        elif action == "remove":
+            require(isinstance(body.get("sku"), str))
+            ledger.remove_product(body["sku"])
+        else:
+            raise ClientError(400, "Unknown product action.")
+        self.reply({})
+
     def record_sale(self, body, user):
         """Record a sale. With "check", nothing is recorded if stock, price or discount does not fit.
 
@@ -703,15 +892,15 @@ class Handler(BaseHTTPRequestHandler):
             flags.append("The device's date or time was wrong; recorded when received")
         if sale["cashier"]["id"] == "admin" and user["role"] != "admin":
             flags.append(f"Credited to Admin but uploaded by {user['name']}")
-        with self.server.selling:
+        with self.shop.selling:
             late, stall_list = False, None
             if sale.get("list"):
-                stall_list = self.server.zoho and self.server.zoho.lists.get(sale["list"])
+                stall_list = self.shop.zoho and self.shop.zoho.lists.get(sale["list"])
                 late = not stall_list or stall_list["state"] not in ("open", "making")
                 if stall_list:
                     for line in sale["items"]:
                         line["location"] = stall_list["location"]
-            if not self.server.ledger.has_sale(sale["id"]):
+            if not self.shop.ledger.has_sale(sale["id"]):
                 problems = self.sale_problems(sale, user, None if late else stall_list)
                 if late:
                     problems.insert(0, ("This stall list is closed. Choose what you are selling from, above the products.",
@@ -721,22 +910,23 @@ class Handler(BaseHTTPRequestHandler):
                 flags += [note for _, note in problems]
             if flags:
                 sale["flags"] = flags
-            self.server.ledger.add(sale, late)
-        if self.server.zoho:
-            self.server.zoho.wake.set()
+            self.shop.ledger.add(sale, late, own_stock=not self.shop.zoho)
+        if self.shop.zoho:
+            self.shop.zoho.wake.set()
+        self.shop.threadline.wake.set()
         self.reply({})
 
     def send_backup(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "ledger.sqlite3"
-            self.server.ledger.copy_to(path)
+            self.shop.ledger.copy_to(path)
             self.send_bytes(200, path.read_bytes(), "application/vnd.sqlite3")
 
     def zoho_report(self):
-        if not self.server.zoho:
+        if not self.shop.zoho:
             return {"connected": False}
-        report = self.server.zoho.summary()
-        with self.server.ledger.connect() as db:
+        report = self.shop.zoho.summary()
+        with self.shop.ledger.connect() as db:
             problems = db.execute("""
                 SELECT s.payload, z.state, z.message, z.invoice_number FROM zoho_sales z JOIN sales s ON s.id = z.sale_id
                 WHERE z.state IN ('error', 'review') OR (z.state = 'retrying' AND z.attempts >= ?) ORDER BY s.day DESC LIMIT 100
@@ -748,7 +938,7 @@ class Handler(BaseHTTPRequestHandler):
                 LEFT JOIN zoho_sales z ON z.sale_id = s.id
                 WHERE r.id NOT IN (SELECT refund_id FROM zoho_refunds_entered) ORDER BY r.rowid DESC LIMIT 100
             """).fetchall()
-        settled = self.server.zoho.lists.settled_refunds()
+        settled = self.shop.zoho.lists.settled_refunds()
         report["problems"] = [
             {"saleId": sale["id"], "time": sale["time"], "total": sale["total"], "state": state, "message": message,
              "invoice": number, "cashier": sale.get("cashier", {}).get("name", "Unassigned")}
@@ -763,7 +953,7 @@ class Handler(BaseHTTPRequestHandler):
         return report
 
     def zoho_action(self, body):
-        sync = self.server.zoho
+        sync = self.shop.zoho
         if not sync:
             raise ClientError(400, "Zoho is not connected.")
         action = body.get("action")
@@ -779,7 +969,7 @@ class Handler(BaseHTTPRequestHandler):
             (sync.retry if action == "retry" else sync.mark_checked)(sale_id)
         elif action == "refund-entered":
             refund_id = uuid(body.get("refundId"))
-            with self.server.ledger.connect() as db:
+            with self.shop.ledger.connect() as db:
                 db.execute("CREATE TABLE IF NOT EXISTS zoho_refunds_entered (refund_id TEXT PRIMARY KEY)")
                 db.execute("INSERT OR IGNORE INTO zoho_refunds_entered VALUES (?)", (refund_id,))
         elif action == "barcode":
@@ -794,13 +984,13 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({})
 
     def stall_report(self, user):
-        sync = self.server.zoho
+        sync = self.shop.zoho
         try:
             names = sync.location_names()
         except zoho.ZohoError:
             names = sync.saved_location_names()
         stall = str(sync.config["location_id"])
-        lists = [{**sync.lists.report(entry), "devices": self.server.ledger.devices(entry["id"]) if entry["state"] == "open" else []}
+        lists = [{**sync.lists.report(entry), "devices": self.shop.ledger.devices(entry["id"]) if entry["state"] == "open" else []}
                  for entry in sync.lists.all("making", "open", "closing") + sync.lists.all("closed", limit=30)]
         held = sync.lists.held()
         money = {"held": {"bills": len(held), "amount": sum(sale["total"] for sale in held)}}
@@ -818,7 +1008,7 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def stall_action(self, body, user):
-        sync = self.server.zoho
+        sync = self.shop.zoho
         action, list_id = body.get("action"), body.get("id")
         # Cashiers can take stock to a stall, add to it and close it. Lowering or removing a list stays with the admin.
         if user["role"] != "admin" and action not in ("orders", "create", "adopt", "make", "change", "close", "retry"):
@@ -859,14 +1049,14 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "change":
                 wanted = quantities("lines", 0)
                 # No sale may slip in between the check and the change.
-                with self.server.selling:
+                with self.shop.selling:
                     sync.lists.change(list_id, wanted, only_more=user["role"] != "admin")
             elif action == "close":
                 counted, tomorrow = quantities("counted", 0), None
                 if body.get("tomorrow"):
                     tomorrow = (uuid(body["tomorrow"]), name())
                     require(not sync.lists.get(tomorrow[0]), "That list exists already.")
-                with self.server.selling:
+                with self.shop.selling:
                     sync.lists.close(list_id, counted, user["name"], tomorrow)
             elif action == "retry":
                 sync.lists.retry(list_id)
@@ -877,7 +1067,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({})
 
     def transfer_options(self):
-        sync = self.server.zoho
+        sync = self.shop.zoho
         if not sync:
             raise ClientError(400, "Zoho is not connected.")
         if not sync.can_transfer:
@@ -896,7 +1086,7 @@ class Handler(BaseHTTPRequestHandler):
         })
 
     def make_transfer(self, body):
-        sync = self.server.zoho
+        sync = self.shop.zoho
         if not sync:
             raise ClientError(400, "Zoho is not connected.")
         if not sync.can_transfer:
@@ -921,8 +1111,27 @@ class Handler(BaseHTTPRequestHandler):
             raise ClientError(502 if error.retry else 400, str(error))
         self.reply(result)
 
+    def help_chat(self, path, user):
+        """The Ask button on every page. See helpchat/chat.py."""
+        try:
+            self.reply(Chat(self, user).answer(path.removeprefix("/api/ask").strip("/"), self.read_body() if self.command == "POST" else None))
+        except Problem as problem:
+            raise ClientError(problem.status, str(problem)) from None
+
+    def ask_support(self, user, subject, text, page="", trouble=""):
+        """Our own shop has no Help page, so its questions go by mail."""
+        import tickets  # it needs this file first
+        if not all(os.environ.get(name) for name in ("SMTP_HOST", "SMTP_USER", "SMTP_PASS")):
+            raise ClientError(503, "This server cannot send mail. Write to support@zoftiq.com; you can copy the text above.")
+        shop = self.shop.ledger.business()["business"] or "StallMate"
+        tickets.send_mail(os.environ.get("SUPPORT_MAIL", "support@zoftiq.com"), f"StallMate: {' '.join(subject.split())}",
+                          f"{text}\n\nFrom: {user['name']}, {shop}\nPage: {page or '-'}\n" + (f"What went wrong: {trouble}\n" if trouble else ""))
+        return None
+
     def route(self):
-        url = urlsplit(self.path)
+        self.answer(urlsplit(self.path))
+
+    def answer(self, url):
         if self.command == "GET" and url.path in STATIC:
             path = ROOT / STATIC[url.path]
             if not path.is_file():
@@ -933,48 +1142,57 @@ class Handler(BaseHTTPRequestHandler):
         role = user and user["role"]
         action = self.command, url.path
         if action == ("GET", "/api/session"):
-            return self.reply(user or {"role": None, **({"setup": True} if self.needs_setup() else {})})
+            return self.reply({**(user or {"role": None, **({"setup": True} if self.needs_setup() else {})}), **self.shop.ledger.business(), **(plans.describe(self.shop.plan) if user else {}), **self.standing()})
         if action == ("POST", "/api/setup"):
             return self.first_setup(self.read_body())
         if action == ("POST", "/api/login"):
             return self.login(self.read_body(), token)
         if action == ("POST", "/api/logout"):
             self.read_body()
-            with self.server.lock:
-                self.server.sessions.pop(token, None)
+            with self.shop.lock:
+                self.shop.sessions.pop(token, None)
             return self.reply({}, cookie=self.cookie("", 0))
         if not url.path.startswith("/api/"):
             raise ClientError(404, "Page unavailable.")
         if role is None:
             raise ClientError(401, "Sign in to continue.")
+        if url.path == "/api/ask" or url.path.startswith("/api/ask/"):
+            return self.help_chat(url.path, user)
         protected = (("GET", "/api/sales"), ("GET", "/api/items-sold"), ("POST", "/api/refunds"), ("POST", "/api/passwords"),
                      ("GET", "/api/cashiers"), ("POST", "/api/cashiers"), ("GET", "/api/zoho"), ("POST", "/api/zoho"),
                      ("GET", "/api/transfers"), ("POST", "/api/transfers"),
                      ("GET", "/api/zoho/connection"), ("POST", "/api/zoho/connection"),
-                     ("GET", "/api/backup"), ("POST", "/api/settings"))
+                     ("GET", "/api/backup"), ("POST", "/api/settings"), ("POST", "/api/products"),
+                     ("GET", "/api/threadline"), ("POST", "/api/threadline"))
         if action in protected and role != "admin":
             raise ClientError(403, "Admin access required.")
+        if url.path == "/api/items-sold":
+            self.needs_plan("items-sold")
+        if action == ("POST", "/api/threadline"):
+            self.needs_plan("threadline")
+        if action == ("POST", "/api/zoho/connection"):
+            self.needs_plan("zoho")
         if action == ("POST", "/api/passwords"):
             return self.change_admin_password(self.read_body(), token)
         if action == ("GET", "/api/cashiers"):
-            return self.reply([{k: c[k] for k in ("id", "name", "active")} for c in self.server.ledger.cashiers()])
+            return self.reply([{k: c[k] for k in ("id", "name", "active")} for c in self.shop.ledger.cashiers()])
         if action == ("POST", "/api/cashiers"):
             return self.save_cashier(self.read_body())
         if action == ("GET", "/api/my-sales"):
             # Today's sales by the signed-in person, so anyone can look back at what was sold.
             today = datetime.now(INDIA).strftime("%Y-%m-%d")
-            return self.reply([sale for sale in self.server.ledger.history(today)
+            return self.reply([sale for sale in self.shop.ledger.history(today)
                                if (sale.get("cashier") or {}).get("id") == user.get("id")
                                and datetime.fromisoformat(sale["time"]).astimezone(INDIA).strftime("%Y-%m-%d") == today])
         if action == ("GET", "/api/sales"):
             day = parse_qs(url.query).get("day", [""])[0]
             require(re.fullmatch(r"\d{4}-\d{2}-\d{2}", day))
-            sales = self.server.ledger.history(day)
-            if self.server.zoho:
-                statuses = self.server.zoho.statuses([sale["id"] for sale in sales])
-                with self.server.ledger.connect() as db:
+            sales = self.shop.ledger.history(day)
+            if self.shop.zoho:
+                statuses = self.shop.zoho.statuses([sale["id"] for sale in sales])
+                with self.shop.ledger.connect() as db:
                     listed = {row[0] for row in db.execute("SELECT sale_id FROM stall_sales WHERE late=0")}
-                held = {sale["id"] for sale in self.server.zoho.lists.held()}
+                held = {sale["id"] for sale in self.shop.zoho.lists.held()}
                 for sale in sales:
                     sale["zoho"] = statuses.get(sale["id"]) or ({"state": "listed"} if sale["id"] in listed else None)
                     if sale["id"] in held and (sale["zoho"] or {}).get("state") in (None, "pending"):
@@ -986,58 +1204,78 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_backup()
         if action == ("POST", "/api/settings"):
             body = self.read_body()
+            if "business" in body:
+                name = body["business"]
+                require(isinstance(name, str) and 0 < len(" ".join(name.split())) <= 60, "Enter the shop's name, up to 60 letters.")
+                self.shop.ledger.set_business(" ".join(name.split()))
+                return self.reply({})
             if "invoicePer" in body:
                 require(body["invoicePer"] in ("day", "bill"))
-                self.server.ledger.set_invoice_per(body["invoicePer"])
-                if self.server.zoho:
-                    self.server.zoho.wake.set()
+                self.shop.ledger.set_invoice_per(body["invoicePer"])
+                if self.shop.zoho:
+                    self.shop.zoho.wake.set()
                 return self.reply({})
             percent = body.get("maxDiscount")
             require(integer(percent, 100), "Enter a whole number from 0 to 100.")
-            self.server.ledger.set_max_discount(percent)
+            self.shop.ledger.set_max_discount(percent)
             return self.reply({})
         if action == ("GET", "/api/invoice"):
             sale_id = uuid(parse_qs(url.query).get("sale", [""])[0])
-            found = self.server.zoho.statuses([sale_id]).get(sale_id, {}) if self.server.zoho else {}
-            return self.reply({"state": found.get("state"), "invoice": found.get("invoice"), "paused": bool(self.server.zoho and self.server.zoho.paused)})
+            found = self.shop.zoho.statuses([sale_id]).get(sale_id, {}) if self.shop.zoho else {}
+            return self.reply({"state": found.get("state"), "invoice": found.get("invoice"), "paused": bool(self.shop.zoho and self.shop.zoho.paused)})
         if action == ("GET", "/api/catalog"):
-            limit = {"maxDiscount": self.server.ledger.max_discount()}
-            if not self.server.zoho:
-                return self.reply({"source": "manual", **limit})
-            health = self.server.zoho.health()
+            limit = {"maxDiscount": self.shop.ledger.max_discount(), **self.shop.ledger.business()}
+            if not self.shop.zoho:
+                # Until the admin lists the first product here, each device keeps the products typed into it.
+                own = self.shop.ledger.products()
+                return self.reply({"source": "shared", "products": own, **limit} if own or self.shop.ledger.listed() else {"source": "manual", **limit})
+            health = self.shop.zoho.health()
             query = {key: values[0] for key, values in parse_qs(url.query).items()}
             if query.get("device"):
                 waiting = query.get("waiting", "0")
                 require(waiting.isdigit() and len(waiting) <= 6)
-                self.server.ledger.seen(uuid(query["device"]), user["name"], query.get("list") and uuid(query["list"]), int(waiting))
+                self.shop.ledger.seen(uuid(query["device"]), user["name"], query.get("list") and uuid(query["list"]), int(waiting))
             if role == "admin":
                 limit["attention"] = health["attention"]
-                limit["invoicePer"] = self.server.ledger.invoice_per()
+                limit["invoicePer"] = self.shop.ledger.invoice_per()
             # "products" is what the stall can sell now; "everything" lets a device recognise the rest offline.
-            return self.reply({"source": "zoho", "transfers": self.server.zoho.can_transfer, "products": self.server.zoho.catalog(),
-                               "everything": self.server.zoho.offline_catalog(), "zoho": health,
-                               "lists": self.server.zoho.lists.for_sale(), **limit})
+            return self.reply({"source": "zoho", "transfers": self.shop.zoho.can_transfer, "products": self.shop.zoho.catalog(),
+                               "everything": self.shop.zoho.offline_catalog(), "zoho": health,
+                               "lists": self.shop.zoho.lists.for_sale(), **limit})
+        if action == ("GET", "/api/threadline"):
+            return self.reply(self.shop.threadline.status())
+        if action == ("POST", "/api/threadline"):
+            address = self.read_body().get("address")
+            if address is None:
+                self.shop.threadline.disconnect()
+            else:
+                address = threadline.clean_address(address)
+                require(address, "That is not an address from Threadline. In Threadline, open Other data, add a source and copy its address.")
+                self.shop.threadline.connect(address)
+            return self.reply(self.shop.threadline.status())
+        if action == ("POST", "/api/products"):
+            return self.change_products(self.read_body(), user)
         if action == ("GET", "/api/zoho/search"):
-            if not self.server.zoho:
+            if not self.shop.zoho:
                 raise ClientError(400, "Zoho is not connected.")
             query = parse_qs(url.query).get("q", [""])[0]
             require(len(query) <= 200)
-            return self.reply(self.server.zoho.search(query))
+            return self.reply(self.shop.zoho.search(query))
         if action == ("GET", "/api/zoho/products"):
-            if not self.server.zoho:
+            if not self.shop.zoho:
                 raise ClientError(400, "Zoho is not connected.")
-            return self.reply({"items": self.server.zoho.all_products()})
+            return self.reply({"items": self.shop.zoho.all_products()})
         if action == ("GET", "/api/zoho"):
             return self.reply(self.zoho_report())
         if action == ("POST", "/api/zoho"):
             return self.zoho_action(self.read_body())
         if action == ("GET", "/api/zoho/connection"):
-            connector = self.server.connector
-            return self.reply({**(connector.describe() if connector else {"connected": bool(self.server.zoho)}), "available": bool(connector)})
+            connector = self.shop.connector
+            return self.reply({**(connector.describe() if connector else {"connected": bool(self.shop.zoho)}), "available": bool(connector)})
         if action == ("POST", "/api/zoho/connection"):
             return self.zoho_connection(self.read_body())
         if url.path == "/api/stalls" and self.command in ("GET", "POST"):
-            if not self.server.zoho:
+            if not self.shop.zoho:
                 raise ClientError(400, "Zoho is not connected.")
             return self.stall_report(user) if self.command == "GET" else self.stall_action(self.read_body(), user)
         if action == ("GET", "/api/transfers"):
@@ -1052,15 +1290,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ClientError(400, "Choose both dates.") from None
             require(first <= last, "The first date is after the last date.")
             require((last - first).days <= 366, "Choose at most one year.")
-            return self.reply(self.server.ledger.items_sold(first.isoformat(), last.isoformat()))
+            return self.reply(self.shop.ledger.items_sold(first.isoformat(), last.isoformat()))
         if action == ("POST", "/api/refunds"):
             body = self.read_body()
-            with self.server.selling:  # a stall list is closed with the returns given until then
-                self.server.ledger.refund(body)
+            with self.shop.selling:  # a stall list is closed with the returns given until then
+                self.shop.ledger.refund(body, own_stock=not self.shop.zoho)
             return self.reply({})
         if action == ("GET", "/api/restocks"):
             device = uuid(parse_qs(url.query).get("device", [""])[0])
-            return self.reply(self.server.ledger.restocks(device))
+            return self.reply(self.shop.ledger.restocks(device))
         raise ClientError(404, "Page unavailable.")
 
     def handle_request(self):
@@ -1113,7 +1351,8 @@ def main():
             ledger.add_cashier(clean_name(name), clean_password(cashier))
         except ClientError as error:
             cli.error(str(error))
-    config = zoho.load_config(args.zoho_config)
+    plan = plans.current()
+    config = None if plans.missing(plan, "zoho") else zoho.load_config(args.zoho_config)
     sync = zoho.ZohoSync(config, ledger) if config else None
     if args.backup_dir:
         threading.Thread(target=back_up_daily, args=(ledger, args.backup_dir), daemon=True, name="backup").start()
@@ -1126,6 +1365,8 @@ def main():
             print(f"Connected through {zoho.APPS[config['app']][0]}. Stall stock and invoices sync in the background.", flush=True)
         else:
             print("Zoho not connected (stock is managed in the POS). Connect it under Settings > Zoho Books.", flush=True)
+        if not plans.missing(plan, "threadline"):
+            server.threadline.start()
         print(f"StallMate is running at http://{args.host}:{args.port}", flush=True)
         try:
             server.serve_forever()

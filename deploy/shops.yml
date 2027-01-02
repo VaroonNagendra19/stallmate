@@ -1,0 +1,63 @@
+# StallMate for many shops: sign-up, one address per shop, and our admin page at its own address.
+# Our own stall keeps its own server (compose.yml). Nothing is shared between the two.
+name: stallmate-shops
+services:
+  web:
+    image: node:22-bookworm
+    init: true
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 1
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    environment:
+      POS_REF: ${POS_REF}
+      STALLMATE_ADMIN_HOST: stallmate-admin.zoftiq.com
+      STALLMATE_SETUP_CODE: ${STALLMATE_SETUP_CODE}
+      PYTHONUNBUFFERED: "1"
+      MAIL_FROM: no-reply@zoftiq.com
+    volumes:
+      - home:/home/node
+      # Only the mail settings are taken from it.
+      - /opt/apps/docreg/deploy/.env:/ours.env:ro
+    command:
+      - bash
+      - -ec
+      - |
+        value() { node -e 'const l=require("fs").readFileSync("/ours.env","utf8").split(/\r?\n/).findLast(x=>x.startsWith(process.argv[1]+"="))||"";process.stdout.write(l.slice(l.indexOf("=")+1).trim().replace(/^(["\x27])(.*)\1$$/,"$$2"))' "$$1"; }
+        for name in SMTP_HOST SMTP_PORT SMTP_USER SMTP_PASS; do export "$$name=$$(value $$name)"; done
+        export HOME=/home/node
+        exec setpriv --reuid=1000 --regid=1000 --clear-groups --inh-caps=-all bash -ec '
+        cd /home/node
+        mkdir -p data apps
+        app=apps/$$POS_REF
+        if [ ! -f "$$app/.ready" ]; then
+          git init -q "$$app"
+          git -C "$$app" fetch -q --depth 1 https://github.com/VaroonNagendra19/stallmate "$$POS_REF"
+          git -C "$$app" checkout -q -f FETCH_HEAD
+          (cd "$$app" && npm ci --ignore-scripts --no-audit --no-fund)
+          touch "$$app/.ready"
+        fi
+        exec python3 "$$app/shops.py" --host 0.0.0.0 --trust-proxy --port 8765 --folder data
+        '
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
+    networks: [n8n_default]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=n8n_default
+      - traefik.http.routers.stallmate-shops.rule=Host(`stallmate.zoftiq.com`) || Host(`stallmate-admin.zoftiq.com`)
+      - traefik.http.routers.stallmate-shops.entrypoints=websecure
+      - traefik.http.routers.stallmate-shops.tls=true
+      - traefik.http.routers.stallmate-shops.tls.certresolver=mytlschallenge
+      - traefik.http.services.stallmate-shops.loadbalancer.server.port=8765
+volumes:
+  home:
+networks:
+  n8n_default:
+    external: true

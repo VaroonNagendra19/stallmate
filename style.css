@@ -242,6 +242,9 @@ tbody tr:last-child td{border-bottom:0}
 .banner strong,.banner small{display:block}
 .banner small{font-weight:400;overflow-wrap:anywhere}
 .banner i{font-style:normal;font-size:1.5rem;color:var(--muted)}
+a.banner{display:flex;align-items:center;min-height:3rem;border:1px solid var(--line);background:var(--card,#fff);color:inherit;text-decoration:none}
+a.banner:hover{border-color:var(--leaf)}
+a.banner[hidden]{display:none}
 .back{justify-self:start;border-color:transparent;padding-inline:.5rem;color:var(--leaf);background:transparent}
 #zoho-connect ol{margin:0;padding-left:1.25rem;display:grid;gap:.6rem;font-size:.92rem}
 #zoho-connect a{color:var(--leaf);font-weight:500}
@@ -410,3 +413,7 @@ html.phone-desktop .checkout{grid-template-columns:minmax(0,1fr) 22rem}
 .cash-ways{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.6rem}
 .cash-ways div{display:grid;gap:2px}
 .cash-ways strong{font-size:1.15rem;font-variant-numeric:tabular-nums}
+#standing{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.6rem 1.25rem;margin-bottom:1.1rem;padding:.8rem 1.1rem;background:#fdf3d8;border-color:#ecd9a0}
+#standing[hidden]{display:none}
+#standing p{margin:.15rem 0 0}
+#standing.ended,#standing.paused{background:#fbeae7;border-color:#eec3bb}

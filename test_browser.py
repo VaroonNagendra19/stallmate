@@ -51,6 +51,7 @@ class BrowserCase(unittest.TestCase):
         self.addCleanup(files.cleanup)
         folder = Path(files.name)
         self.ledger = Ledger(folder / "ledger.sqlite3")
+        self.ledger.keep_tslc()
         self.ledger.set_invoice_per(self.invoice_per)
         self.ledger.save_passwords({"admin": ADMIN})
         self.ledger.add_cashier("Asha", CASHIER)

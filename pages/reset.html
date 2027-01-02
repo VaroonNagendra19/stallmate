@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1d4a36">
+<title>New password · StallMate</title>
+<link rel="stylesheet" href="/pages.css">
+<script type="module" src="/pages.js"></script>
+</head>
+<body>
+<header><a class="brand" href="/"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#1d4a36"/><path fill="none" stroke="#f2c14e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M9 12h4l3 14h13l3-10H15"/><circle cx="18" cy="31" r="2" fill="#f2c14e"/><circle cx="28" cy="31" r="2" fill="#f2c14e"/></svg><span>StallMate</span></a></header>
+<main class="">
+<section class="card">
+  <h1>Choose a new password</h1>
+  <p>This is the owner's password for your shop.</p>
+  <form id="new-password">
+    <label>New password<input name="password" type="password" required minlength="8" maxlength="200" autocomplete="new-password"><small>At least 8 characters.</small></label>
+    <label>New password again<input name="again" type="password" required maxlength="200" autocomplete="new-password"></label>
+    <button class="primary">Save password</button>
+  </form>
+  <p class="error" role="alert" hidden></p>
+</section>
+<section class="card" id="saved" hidden>
+  <h1>Your password is saved</h1>
+  <p>Choose Admin and sign in with it.</p>
+  <a class="button primary" id="saved-open">Open my shop</a>
+</section>
+</main>
+<footer>StallMate by <a href="https://zoftiq.com/stallmate.html">Zoftiq</a> · <a href="/terms">Terms</a> · <a href="mailto:support@zoftiq.com">support@zoftiq.com</a></footer>
+</body>
+</html>

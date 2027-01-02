@@ -785,7 +785,7 @@ class ZohoSync:
     def post_sale(self, sale, links=None):
         """Create, send and pay the invoice. Each step checks Zoho first, so a retry never duplicates."""
         state = self.record(sale["id"])
-        reference = "TSLC-" + sale["id"].upper()
+        reference = self.ledger.business()["receiptPrefix"] + "-" + sale["id"].upper()
         day = datetime.fromisoformat(sale["time"]).astimezone(INDIA).date().isoformat()
         cashier = sale.get("cashier", {}).get("name", "Unassigned")
         customer = ", ".join(sale.get("customer", {}).values())

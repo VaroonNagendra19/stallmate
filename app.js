@@ -1,8 +1,9 @@
-import { transaction, testStorage } from './store.js';
-import { addSale, billDiscount, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue, totalItems, listProducts, useStock , paidBy } from './register.js';
+import { transaction, testStorage, place } from './store.js';
+import { addSale, billDiscount, paise, productForBarcode, customerDetails, searchProducts, nextCatalogue, totalItems, productsFromCsv, listProducts, useStock, paidBy } from './register.js';
 import { createScanner, testBarcodeReader } from './scanner.js';
 import { labelDecoder, testLabelReader } from './label.js';
 import { stallLists } from './stalls.js';
+import { helpChat } from './chat.js';
 
 // Asked for the "desktop site", a phone shows a page of about 980 pixels on its narrow screen, so everything is tiny.
 const fitScreen = () => document.documentElement.classList.toggle('phone-desktop',
@@ -16,7 +17,22 @@ const indiaDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', y
 const money = amount => currency.format(amount / 100);
 const date = timestamp => indiaDate.format(new Date(timestamp));
 const identity = () => ({ id: crypto.randomUUID(), time: new Date().toISOString() });
-const receiptNumber = sale => 'TSLC-' + sale.id.toUpperCase();
+// The shop's own name and receipt numbers, kept for when there is no connection.
+const shop = () => ({ business: state?.business ?? '', prefix: state?.receiptPrefix ?? 'SM' });
+const receiptNumber = sale => shop().prefix + '-' + sale.id.toUpperCase();
+function showBusiness() {
+  const { business } = shop();
+  byId('business-name').textContent = business || 'StallMate';
+  byId('app-name').hidden = !business;
+  document.title = business ? 'StallMate | ' + business : 'StallMate';
+  byId('business-banner').textContent = business || 'Not set. Tap to add the name for your receipts';
+}
+async function keepBusiness({ business, receiptPrefix }) {
+  if (business === undefined || (state?.business === business && state?.receiptPrefix === receiptPrefix)) return;
+  await transaction(data => { data.business = business; data.receiptPrefix = receiptPrefix; });
+  state = { ...state, business, receiptPrefix };
+  showBusiness();
+}
 // Sales from before named cashiers have no stamp and are grouped as Unassigned.
 const cashierOf = sale => ({
   id: sale.cashier?.id ?? sale.cashierId ?? 'unassigned',
@@ -38,6 +54,7 @@ let dashboardSales = [];
 let reportRequest = 0;
 let syncing = false;
 let zohoMode = false;
+let sharedMode = false; // no Zoho: the products are on this shop's own server
 let zohoPaused = false;
 let zohoAttention = 0;
 let zohoTransfers = false;
@@ -64,7 +81,7 @@ async function api(path, body, wait) {
   if (wait) options.signal = AbortSignal.timeout(wait);
   let response;
   try {
-    response = await fetch('/api/' + path, options);
+    response = await fetch('./api/' + path, options);
   } catch {
     setServer('unreachable');
     throw Object.assign(new Error('The POS server cannot be reached. Check the internet connection.'), { offline: true });
@@ -132,10 +149,12 @@ function setRole(next) {
   byId('receipt').replaceChildren();
   byId('return-lines').replaceChildren();
   byId('login').hidden = !!role;
+  if (!role) byId('standing').hidden = true;
   byId('register').hidden = !role;
   byId('sidebar').hidden = byId('menu').hidden = !role;
   if (byId('register').hidden) setMenu(false);
   byId('sign-out').hidden = !role;
+  chat.reset(!!role);
   byId('session-label').textContent = role === 'admin' ? 'Admin' : role === 'cashier' ? user.name : '';
   updateTabs();
   discountUnit = '₹';
@@ -197,7 +216,9 @@ async function syncRegister() {
       data.maxDiscount = catalog.maxDiscount;
       data.savedAt = Date.now();
       data.zohoHealth = catalog.zoho;
+      data.shared = catalog.source === 'shared';
     });
+    await keepBusiness(catalog);
     if (catalog.source === 'zoho') {
       // Zoho mode: every device shows the shared stall stock, less this device's sales not yet uploaded.
       await transaction(data => {
@@ -208,10 +229,15 @@ async function syncRegister() {
         data.zoho = true;
         data.transfers = catalog.transfers;
       });
+    } else if (catalog.source === 'shared') {
+      await transaction(data => {
+        data.products = nextCatalogue([], catalog, data.pending);
+        data.zoho = false;
+      });
     } else if (device.zoho) {
       await transaction(data => { data.zoho = false; });
     }
-    const restocks = catalog.source === 'zoho' ? [] : await api('restocks?' + new URLSearchParams({ device: device.device }), undefined, SYNC_TIME);
+    const restocks = catalog.source !== 'manual' ? [] : await api('restocks?' + new URLSearchParams({ device: device.device }), undefined, SYNC_TIME);
     if (restocks.length) {
       await transaction(data => {
         data.appliedRestocks ??= [];
@@ -686,6 +712,13 @@ function renderStock() {
   byId('zoho-stock').hidden = !zohoMode;
   byId('manual-stock').hidden = zohoMode;
   if (zohoMode) return renderZohoStock();
+  const admin = role === 'admin';
+  byId('product-banners').hidden = !admin;
+  if (!admin) for (const id of ['add-product', 'import-products']) openProductForm(id, false);
+  byId('stock-about').textContent = sharedMode ? 'Every device shares these products, prices and stock. Sales take units off, and a return you restock puts them back.'
+    : state.products.length ? 'These products are only on this device. ' + (admin ? 'Add or upload one to share the whole list with every device.' : 'The admin can share them with every device.')
+    : admin ? 'Add your products here. Every device then shows the same list and stock.' : 'The admin has not added any products yet.';
+  if (byId('stock-list').contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return; // keep what is being typed
   byId('stock-list').replaceChildren(...state.products.map(item => {
     const row = element('article', undefined, 'stock-line');
     const form = element('form', undefined, 'controls');
@@ -702,6 +735,13 @@ function renderStock() {
       event.preventDefault();
       const delta = quantity.valueAsNumber;
       run(async () => {
+        if (sharedMode) {
+          if (!Number.isSafeInteger(delta) || !delta) throw new Error('Enter how many units to add, or a minus number to take away.');
+          await changeProducts({ action: 'move', id: crypto.randomUUID(), sku: item.sku, delta });
+          quantity.value = '';
+          byId('notice').textContent = item.name + ': stock updated.';
+          return;
+        }
         await update(data => {
           const product = data.products.find(record => record.sku === item.sku);
           if (!Number.isSafeInteger(delta) || !delta || product.stock + delta < 0 || product.stock + delta > 1000000) {
@@ -715,9 +755,65 @@ function renderStock() {
     });
     const label = element('div');
     label.append(element('strong', item.name), element('small', item.sku));
-    row.append(label, element('span', money(item.price), 'amount'), element('span', item.stock + ' left', item.stock < 3 ? 'count low' : 'count'), form);
+    row.append(label, element('span', money(item.price), 'amount'), element('span', item.stock + ' left', item.stock < 3 ? 'count low' : 'count'));
+    if (!sharedMode) row.append(form);
+    else if (admin) {
+      const more = element('div', undefined, 'controls product-actions');
+      more.append(button('Edit', () => editProduct(item)), button('Remove', async () => {
+        if (!confirm('Take ' + item.name + ' off the product list? Past sales stay in the reports.')) return;
+        await changeProducts({ action: 'remove', sku: item.sku });
+        byId('notice').textContent = item.name + ' removed.';
+      }));
+      form.append(more);
+      row.append(form);
+    }
     return row;
   }));
+}
+
+function openProductForm(id, open) {
+  byId(id).hidden = !open;
+  byId(id === 'add-product' ? 'show-add-product' : 'show-import').setAttribute('aria-expanded', String(open));
+}
+/** Saves a change of the shared list, then shows what the server has. */
+async function changeProducts(body) {
+  await api('products', body);
+  await syncRegister();
+}
+/** The first product on the server makes the list shared: what was typed into this device goes with it, so nothing is lost. */
+async function addProducts(products, action) {
+  const own = sharedMode ? [] : state.products.filter(item => !item.zoho && !products.some(entry => entry.sku.toLowerCase() === item.sku.toLowerCase()))
+    .map(({ name, sku, barcode, price, stock }) => ({ name, sku, barcode: barcode ?? '', price, stock: Math.max(stock, 0) }));
+  if (own.length && state.pending?.length) throw new Error('Some sales are still waiting on this device. Connect to the internet until they are sent, then try again.');
+  await changeProducts({ action: own.length ? 'import' : action, products: [...own, ...products] });
+}
+let editing;
+function editProduct(item) {
+  editing = item.sku;
+  const form = byId('add-product');
+  const { name, sku, barcode, price, stock } = form.elements;
+  name.value = item.name;
+  sku.value = item.sku;
+  sku.readOnly = true;
+  barcode.value = item.barcode ?? '';
+  price.value = (item.price / 100).toFixed(2);
+  stock.value = '';
+  stock.required = false;
+  stock.closest('label').hidden = true;
+  form.querySelector('[type=submit]').textContent = 'Save ' + item.name;
+  openProductForm('import-products', false);
+  openProductForm('add-product', true);
+  form.scrollIntoView({ block: 'center' });
+  name.focus();
+}
+function endEdit() {
+  editing = undefined;
+  const form = byId('add-product');
+  form.reset();
+  form.elements.sku.readOnly = false;
+  form.elements.stock.required = true;
+  form.elements.stock.closest('label').hidden = false;
+  form.querySelector('[type=submit]').textContent = 'Add product';
 }
 
 function entries(cashierFilter = byId('report-cashier').value) {
@@ -809,7 +905,7 @@ function customerText(sale) {
 
 function receipt(sale, allowReturn = false) {
   const panel = byId('receipt');
-  panel.replaceChildren(element('h2', 'The Slow Life Co.'), element('p', (sale.office ? 'Payment receipt · ' : 'Stall payment receipt · ') + date(sale.time)), element('small', receiptNumber(sale)));
+  panel.replaceChildren(element('h2', shop().business || 'StallMate'), element('p', (sale.office ? 'Payment receipt · ' : 'Stall payment receipt · ') + date(sale.time)), element('small', receiptNumber(sale)));
   const line = (label, amount, className = '') => {
     const row = element('div', undefined, 'receipt-line ' + className);
     row.append(element('span', label), element('span', money(amount)));
@@ -879,9 +975,11 @@ function startReturn(sale) {
   byId('return-dialog').showModal();
 }
 
-const updates = new BroadcastChannel('slowlife-stall-pos');
+const updates = new BroadcastChannel(place);
 async function refresh() {
   state = await transaction();
+  sharedMode = !!state.shared && !state.zoho;
+  showBusiness();
   // A product that left the stock being sold from cannot stay in the bill.
   for (const sku of cart.keys()) if (!billItem(sku)) { cart.delete(sku); itemDiscounts.delete(sku); }
   if (zohoMode !== !!state.zoho || zohoTransfers !== !!state.transfers) {
@@ -983,6 +1081,46 @@ for (const tab of document.querySelectorAll('nav button')) {
     await openView(tab.dataset.view);
   }));
 }
+/** Where the shop stands: new and waiting for approval, in its free days, or over. Our own shop has none of this. */
+let standingView = null;
+function showStanding(next, signedIn) {
+  const { state: where, daysLeft, until } = next ?? {}, admin = role === 'admin';
+  const day = until && new Date(until + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'long' });
+  const left = daysLeft === 1 ? 'Today is the last day.' : daysLeft + ' days left, until ' + day + '.';
+  const [title, text] = {
+    waiting: ['We are checking your new shop', 'You can start as soon as we approve it. Nothing more is needed from you.'],
+    trial: admin && ['Free days: ' + left, 'Everything is open. To go on after that, write to support@zoftiq.com for a plan.'],
+    active: admin && daysLeft && daysLeft <= 7 && ['Your plan ends soon: ' + left, 'To go on after that, write to support@zoftiq.com.'],
+    ended: ['Billing has stopped', (plan ? 'The plan has ended.' : 'The free days are over.') + ' Write to support@zoftiq.com to go on. Your sales and products are kept.'],
+    paused: ['This shop is paused', 'Write to support@zoftiq.com to start it again. Your sales and products are kept.'],
+  }[where] || [];
+  // Early in the free days it is enough to say so under Settings; near the end it shows everywhere.
+  standingView = where === 'trial' && daysLeft > 5 ? 'settings' : null;
+  byId('standing').hidden = !signedIn || !title || !!standingView;
+  byId('standing').className = 'panel ' + (where ?? '');
+  byId('standing').querySelector('strong').textContent = title ?? '';
+  byId('standing').querySelector('p').textContent = text ?? '';
+  byId('standing-again').hidden = where !== 'waiting';
+  byId('help-banner').hidden = !where || where === 'waiting';
+  // A new shop has nothing to open yet.
+  if (signedIn && where === 'waiting') byId('ask').hidden = byId('register').hidden = byId('sidebar').hidden = byId('menu').hidden = true;
+  return where !== 'waiting';
+}
+byId('standing-again').addEventListener('click', () => location.reload());
+/** Parts that this shop's plan does not have stay on screen, closed, with the plan that opens them. */
+let plan = null;
+function showPlan(found = plan) {
+  plan = found;
+  const places = { 'items-sold': 'items-report', threadline: 'threadline-connect', zoho: 'zoho-connect' };
+  for (const [part, view] of Object.entries(places)) {
+    const needs = plan?.closed[part];
+    const banner = document.querySelector('.banner[data-open="' + view + '"]');
+    banner.disabled = !!needs;
+    if (needs) banner.querySelector('small').textContent = 'Part of the ' + needs + ' plan';
+  }
+  const people = document.querySelector('.banner[data-open="cashiers"] small');
+  if (plan?.cashiers) people.textContent = 'Your ' + plan.name + ' plan has ' + plan.cashiers + ' cashier logins';
+}
 async function openView(view) {
   setMenu(false);
   if (view === 'checkout' || view === 'office') {
@@ -991,16 +1129,22 @@ async function openView(view) {
     view = 'checkout'; // both are the same page
   }
   selectView(view);
+  if (standingView) byId('standing').hidden = role !== 'admin' || view !== standingView;
   if (view === 'offline' && !preparing) await checkOffline();
   if (view === 'sales') await loadDashboard();
   else clearDashboard();
   if (view === 'items-report') await loadItems();
+  showPlan();
   if (view === 'cashiers') await loadCashiers();
   if (view === 'zoho-sync') await loadZoho();
   if (view === 'move-stock') await loadTransfers();
   if (view === 'stall-lists') await stalls.load();
   if (view === 'settings' || view === 'zoho-connect') await loadConnection();
   if (['settings', 'discount-settings', 'invoice-settings'].includes(view)) await loadDiscount();
+  if (view === 'settings' || view === 'threadline-connect') await loadThreadline();
+  if (view === 'settings' || view === 'chat-settings') await chat.loadSettings();
+  showPlan();
+  if (view === 'business-settings') byId('business-form').elements.business.value = shop().business;
 }
 for (const link of document.querySelectorAll('[data-open]')) {
   link.addEventListener('click', () => run(async () => { if (role === 'admin' || link.dataset.open === 'stall-lists') await openView(link.dataset.open); }));
@@ -1021,6 +1165,8 @@ byId('login-form').addEventListener('submit', event => {
     // The next person starts at the checkout, not in an office sale.
     if (state?.office) await update(saved => { saved.office = false; if (saved.zoho) useStock(saved); });
     setRole(data);
+    showPlan(data.plan || null);
+    if (!showStanding(data.standing, true)) return;
     await syncRegister();
     await checkOffline();
   });
@@ -1188,7 +1334,7 @@ bill.addEventListener('submit', event => {
       }
       let sale;
       // Online, the server checks the stock first, because another device may have sold the last one.
-      const check = zohoMode && navigator.onLine;
+      const check = (zohoMode || sharedMode) && navigator.onLine;
       await update(data => {
         data.pending ??= [];
         data.device ??= crypto.randomUUID();
@@ -1356,15 +1502,43 @@ byId('add-product').addEventListener('submit', event => {
     const item = Object.fromEntries(Array.from(fields, ([key, value]) => [key, value.trim()]));
     if (!item.name || !item.sku) throw new Error('Product name and SKU are required.');
     item.price = paise(item.price);
-    item.stock = Number(item.stock);
-    await update(data => {
-      if (data.products.some(product => product.sku.toLowerCase() === item.sku.toLowerCase() || (item.barcode && product.barcode === item.barcode))) {
-        throw new Error('That SKU or barcode already exists.');
-      }
-      data.products.push(item);
-      if (item.stock) data.movements.push({ ...identity(), sku: item.sku, delta: item.stock });
-    });
+    item.stock = editing ? null : Number(item.stock);
+    await addProducts([item], editing ? 'import' : 'add');
+    byId('notice').textContent = item.name + (editing ? ' saved.' : ' added.');
+    endEdit();
+  });
+});
+byId('show-add-product').addEventListener('click', () => {
+  const open = byId('add-product').hidden || !!editing;
+  endEdit();
+  openProductForm('import-products', false);
+  openProductForm('add-product', open);
+  if (open) byId('add-product').elements.name.focus();
+});
+byId('show-import').addEventListener('click', () => {
+  openProductForm('add-product', false);
+  openProductForm('import-products', byId('import-products').hidden);
+});
+byId('import-products').addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  run(async () => {
+    const products = productsFromCsv(await form.elements.file.files[0].text());
+    await addProducts(products, 'import');
     form.reset();
+    openProductForm('import-products', false);
+    byId('notice').textContent = products.length + (products.length === 1 ? ' product' : ' products') + ' uploaded.';
+  });
+});
+byId('product-template').addEventListener('click', () => downloadCsv([['Name', 'SKU', 'Barcode', 'Price', 'Stock'], ['Neem soap 100g', 'NEEM-100', '8901234567890', '120', '40']], 'StallMate-products', { value: '' }));
+byId('business-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const business = event.currentTarget.elements.business.value;
+  run(async () => {
+    await api('settings', { business });
+    await syncRegister();
+    await openView('settings');
+    byId('notice').textContent = 'Shop name saved. New receipts show it.';
   });
 });
 byId('return-form').addEventListener('submit', event => {
@@ -1422,7 +1596,7 @@ byId('export').addEventListener('click', () => run(() => {
   const rows = [['Date and time (UTC)', 'Transaction', 'Receipt', 'Type', 'Payment', 'Cashier', 'Amount INR', 'Customer name', 'Customer phone', 'Customer email']];
   for (const entry of entries()) rows.push([entry.time, entry.id, entry.reference, entry.type, payText(entry), entry.cashier.name, (entry.total / 100).toFixed(2),
     typed(entry.customer?.name), typed(entry.customer?.phone), typed(entry.customer?.email)]);
-  downloadCsv(rows, 'TSLC-sales-' + byId('report-date').value, byId('report-cashier'));
+  downloadCsv(rows, shop().prefix + '-sales-' + byId('report-date').value, byId('report-cashier'));
 }));
 // A leading apostrophe stops a spreadsheet from treating typed text such as +91… or =… as a formula.
 function typed(value) { return /^[=+\-@]/.test(value ?? '') ? "'" + value : value ?? ''; }
@@ -1598,7 +1772,7 @@ byId('items-export').addEventListener('click', () => run(async () => {
       }
     }
   }
-  downloadCsv(lines, 'TSLC-items-' + (from === to ? from : from + '-to-' + to) + (daily ? '' : '-total'), byId('items-cashier'));
+  downloadCsv(lines, shop().prefix + '-items-' + (from === to ? from : from + '-to-' + to) + (daily ? '' : '-total'), byId('items-cashier'));
 }));
 
 function toggleLoginName() {
@@ -1715,6 +1889,27 @@ byId('discount-form').addEventListener('submit', event => {
     await loadDiscount();
   });
 });
+function showThreadline({ connected, sent, problem }) {
+  byId('threadline-banner').textContent = !connected ? 'Optional: customers from your sales' : problem ? 'Needs a look' : 'Connected';
+  byId('threadline-status').textContent = !connected ? 'Not connected.' : problem || 'Connected. ' + (sent ? sent + (sent === 1 ? ' customer update' : ' customer updates') + ' sent so far.' : 'The next sale with a phone number is sent.');
+  byId('threadline-off').hidden = !connected;
+  byId('threadline-form').querySelector('[type=submit]').textContent = connected ? 'Change the address' : 'Connect';
+}
+async function loadThreadline() { showThreadline(await api('threadline')); }
+byId('threadline-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  run(async () => {
+    showThreadline(await api('threadline', { address: form.elements.address.value }));
+    form.reset();
+    byId('notice').textContent = 'Threadline is connected.';
+  });
+});
+byId('threadline-off').addEventListener('click', () => run(async () => {
+  if (!confirm('Disconnect Threadline? Customers already there stay there.')) return;
+  showThreadline(await api('threadline', {}));
+  byId('notice').textContent = 'Threadline is disconnected.';
+}));
 byId('invoice-form').addEventListener('submit', event => {
   event.preventDefault();
   const invoicePer = event.currentTarget.elements.invoicePer.value;
@@ -1725,7 +1920,7 @@ byId('invoice-form').addEventListener('submit', event => {
   });
 });
 byId('download-backup').addEventListener('click', () => run(async () => {
-  const response = await fetch('/api/backup');
+  const response = await fetch('./api/backup');
   if (!response.ok) throw new Error((await response.json()).error);
   const url = URL.createObjectURL(await response.blob());
   const link = element('a');
@@ -1746,10 +1941,10 @@ function showConnectStep(step) {
 async function loadConnection() {
   const connection = await api('zoho/connection');
   const place = [connection.organization, connection.location, connection.customer].filter(Boolean).join(' · ');
-  byId('zoho-banner').textContent = connection.connected ? 'Connected' + (place ? ': ' + place : '') : 'Not connected. Tap to connect.';
+  byId('zoho-banner').textContent = connection.connected ? 'Connected' + (place ? ': ' + place : '') : 'Optional. StallMate works without it';
   byId('connect-summary').textContent = connection.connected
     ? 'Connected to ' + connection.organization + '. Stock comes from ' + connection.location + ' and sales go to ' + connection.customer + '. Prices in Zoho ' + (connection.pricesIncludeGst ? 'include GST.' : 'are without GST.')
-    : 'Not connected. Connect to bring in products, prices and stock, and to turn each sale into a paid invoice.';
+    : 'Not connected. Connect to bring in products, prices and stock, and to turn each sale into a paid invoice. While it is connected, products come from Zoho instead of the list kept here.';
   byId('connect-start').hidden = !connection.available;
   byId('connect-start').textContent = connection.connected ? 'Connect again with a new code' : 'Connect Zoho Books';
   byId('connect-start').classList.toggle('primary', !connection.connected);
@@ -2038,6 +2233,24 @@ const stalls = stallLists({ byId, element, button, run, money, clock, selectView
   }
 }, changed: syncRegister });
 
+// ---- The help chat ----
+const currentView = () => document.querySelector('#register > section:not([hidden])')?.id ?? '';
+const chat = helpChat({ byId, element, api, currentView, isAdmin: () => role === 'admin', openView: view => run(() => openView(view)),
+  // Products typed into this device only: the chat must not start a shared list without them.
+  localProducts: () => !sharedMode && !zohoMode && !!state?.products.length,
+  changed: async () => {
+    await syncRegister();
+    const view = currentView();
+    if (['settings', 'business-settings', 'discount-settings', 'invoice-settings', 'zoho-sync'].includes(view)) await run(() => openView(view));
+  } });
+byId('chat-form').addEventListener('submit', event => {
+  event.preventDefault();
+  run(async () => {
+    await chat.saveSettings();
+    byId('notice').textContent = 'Saved.';
+  });
+});
+
 // ---- Connection, and preparing for offline billing ----
 function setServer(next) {
   if (!navigator.onLine) next = 'offline';
@@ -2082,7 +2295,7 @@ byId('chip-attention').addEventListener('click', () => run(async () => {
 }));
 
 const files = {
-  app: ['./', './index.html', './style.css', './app.js', './store.js', './register.js', './scanner.js', './label.js', './stalls.js'],
+  app: ['./', './index.html', './style.css', './app.js', './store.js', './register.js', './scanner.js', './label.js', './stalls.js', './chat.js', './chat.css'],
   barcode: ['./node_modules/@zxing/library/umd/index.min.js'],
   label: ['./node_modules/tesseract.js/dist/tesseract.esm.min.js', './node_modules/tesseract.js/dist/worker.min.js',
     './node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'],
@@ -2117,7 +2330,7 @@ async function checkOffline() {
       : zohoMode && !health?.ready ? products.length + ' products saved, but Zoho has not been read completely yet.'
       : products.length + ' products saved' + (savedAt ? ' at ' + clock(savedAt) : '') + '. GST is already in the prices.'),
     check('Stall stock', inStock > 0, inStock ? inStock + ' products can be sold.' + read
-      : 'No product has stock at the stall, so nothing can be billed. Add stock at the stall location in Zoho.' + read),
+      : 'No product has stock at the stall, so nothing can be billed. ' + (zohoMode ? 'Add stock at the stall location in Zoho.' : 'Add stock under Stall stock.') + read),
     ...(zohoMode ? [check('Stall lists', true, state.lists?.length
       ? state.lists.map(list => list.name + ': ' + list.products.length + (list.products.length === 1 ? ' product' : ' products')).join('; ') + ', saved' + (savedAt ? ' at ' + clock(savedAt) : '') + '.'
       : 'No stall list is open, so sales use the stall location stock. Make a list under Stall lists first if you are going to a stall.')] : []),
@@ -2240,6 +2453,8 @@ await run(async () => {
       await transaction(data => { delete data.signOut; });
     }
     session = await api('session', undefined, CHECK_TIME);
+      await keepBusiness(session);
+    showPlan(session.plan || null);
   } catch (error) {
     const saved = state.session;
     if (!error.offline || !saved || saved.until < Date.now()) throw error;
@@ -2252,5 +2467,6 @@ await run(async () => {
   else if (state.session?.id !== session.id) await keepSession(session);
   setRole(session);
   showSetup(!!session.setup);
+  if (!showStanding(session.standing, !!role)) return;
   if (role) void syncRegister().then(checkOffline);
 });

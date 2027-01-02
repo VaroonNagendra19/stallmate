@@ -4,15 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#1d4a36">
-<title>StallMate | The Slow Life Co.</title>
+<title>StallMate</title>
 <link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./chat.css">
 <script type="module" src="./app.js"></script>
 </head>
 <body>
 <header>
   <button id="menu" type="button" aria-controls="sidebar" aria-expanded="false" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
-  <div class="title"><h1>The Slow Life Co.</h1><p>StallMate</p></div>
-  <div class="status"><span id="network"></span><span id="session-label"></span><button id="sign-out" type="button" hidden>Sign out</button></div>
+  <div class="title"><h1 id="business-name">StallMate</h1><p id="app-name" hidden>StallMate</p></div>
+  <div class="status"><button id="ask" type="button" aria-label="Ask" aria-expanded="false" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM10 8.6a2 2 0 1 1 2.6 2c-.4.2-.6.5-.6.9M12 13.6v.1"/></svg><span>Ask</span></button><span id="network"></span><span id="session-label"></span><button id="sign-out" type="button" hidden>Sign out</button></div>
 </header>
 <div class="layout">
   <nav id="sidebar" aria-label="POS sections" hidden>
@@ -61,6 +62,7 @@
     </div>
   </section>
   <p id="notice" role="status"></p>
+  <section id="standing" class="panel" role="status" hidden><div><strong></strong><p></p></div><button type="button" id="standing-again" hidden>Check again</button></section>
   <div id="register" hidden>
   <div id="connection" role="group" aria-label="Connection and sync">
     <span id="chip-server"></span><span id="chip-zoho"></span><button type="button" id="chip-offline"></button><button type="button" id="sync-status" aria-live="polite"></button><span id="chip-waiting"></span><button type="button" id="chip-attention"></button>
@@ -134,7 +136,7 @@
   <section id="stall-orders" data-parent="stall-lists" hidden>
     <button type="button" class="back" data-open="stall-lists">‹ Stall lists</button>
     <h2>Use a Sales Order from Zoho</h2>
-    <p>These are the open Sales Orders of your stall customer. All products on the order must be TSLC products from one location.</p>
+    <p>These are the open Sales Orders of your stall customer. All products on the order must be products that StallMate sells, from one location.</p>
     <div id="stall-order-list"></div>
   </section>
   <section id="stall-detail" data-parent="stall-lists" hidden>
@@ -174,12 +176,20 @@
       <div id="zoho-list"></div>
     </div>
     <div id="manual-stock">
-    <p>Add products and enter the units assigned to this device for your stall. These quantities are local.</p>
-    <form id="add-product" class="panel fields">
+    <p id="stock-about"></p>
+    <div class="banners" id="product-banners" data-admin-only hidden>
+      <button type="button" class="banner" id="show-add-product" aria-expanded="false" aria-controls="add-product"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span><strong>Add a product</strong><small>Name, SKU, barcode, price and stock</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" id="show-import" aria-expanded="false" aria-controls="import-products"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V9M7 13l5-5 5 5M5 4h14"/></svg><span><strong>Upload a spreadsheet</strong><small>Add or update many products from a CSV file</small></span><i aria-hidden="true">›</i></button>
+    </div>
+    <form id="import-products" class="panel fields" hidden>
+      <p>Columns: <strong>Name</strong>, <strong>SKU</strong>, <strong>Price</strong>, and if you like <strong>Barcode</strong> and <strong>Stock</strong>. In Excel, use File, Save as, CSV. A SKU already on the list is updated; its stock changes only when the file has a Stock column with a number in it.</p>
+      <label>CSV file<input name="file" type="file" accept=".csv,text/csv" required></label>
+      <div class="controls"><button type="submit" class="primary">Upload</button><button type="button" id="product-template">Download a sample file</button></div>
+    </form>
+    <form id="add-product" class="panel fields" hidden>
       <label>Product name<input name="name" required maxlength="120"></label>
       <label>SKU<input name="sku" required maxlength="80"></label>
       <label>Barcode<input name="barcode" maxlength="80"></label>
-      <label>Zoho item ID<input name="zoho" inputmode="numeric" pattern="[0-9]+"></label>
       <label>Price (₹)<input name="price" inputmode="decimal" required></label>
       <label>Starting quantity<input name="stock" type="number" min="0" max="1000000" step="1" required></label>
       <button type="submit" class="primary">Add product</button>
@@ -249,12 +259,16 @@
     <h2>Settings</h2>
     <div class="banners">
       <button type="button" class="banner" data-open="offline"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.6 4.2 4.2 0 0 1 17.5 18M12 11v8M9 16l3 3 3-3"/></svg><span><strong>Prepare for offline</strong><small>Download everything this device needs to bill without internet</small></span><i aria-hidden="true">›</i></button>
-      <button type="button" class="banner" data-open="zoho-connect"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/></svg><span><strong>Zoho Books</strong><small id="zoho-banner">Stock and invoices</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="business-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10l1.5-5h13L20 10M5 10v10h14V10M4 10a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0M10 20v-5h4v5"/></svg><span><strong>Shop name</strong><small id="business-banner">Shown on screens and receipts</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="zoho-connect"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"/></svg><span><strong>Zoho Books</strong><small id="zoho-banner">Optional: stock and invoices</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="threadline-connect"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 9h8M8 12h5"/></svg><span><strong>Threadline</strong><small id="threadline-banner">Optional: customers from your sales</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="cashiers"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20a7.5 7.5 0 0 1 15 0"/></svg><span><strong>Cashiers</strong><small>Add cashiers, reset passwords, turn accounts off</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="password-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z"/></svg><span><strong>Admin password</strong><small>Change your own password</small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" data-open="discount-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18L18 6"/><circle cx="7.5" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/></svg><span><strong>Cashier discount limit</strong><small id="discount-banner"></small></span><i aria-hidden="true">›</i></button>
-      <button type="button" class="banner" data-open="invoice-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h12v17l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg><span><strong>Zoho invoices</strong><small id="invoice-banner"></small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="invoice-settings" data-admin data-zoho hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h12v17l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg><span><strong>Zoho invoices</strong><small id="invoice-banner"></small></span><i aria-hidden="true">›</i></button>
       <button type="button" class="banner" id="download-backup"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg><span><strong>Download a backup</strong><small>Save a copy of all sales away from the server</small></span><i aria-hidden="true">›</i></button>
+      <button type="button" class="banner" data-open="chat-settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM8 10.5h.01M12 10.5h.01M16 10.5h.01"/></svg><span><strong>Help chat</strong><small id="chat-banner">What the chat may do and see</small></span><i aria-hidden="true">›</i></button>
+      <a class="banner" id="help-banner" href="./help" hidden><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4zM10 8.6a2 2 0 1 1 2.6 2c-.4.2-.6.5-.6.9M12 13.6v.1"/></svg><span><strong>Help</strong><small>Ask us a question and read our answers</small></span></a>
     </div>
   </section>
   <section id="items-report" data-parent="sales" hidden>
@@ -281,6 +295,36 @@
     </div>
     <div id="items-list" aria-live="polite"></div>
     <p class="fine">Amounts are after discount. A return counts on the day it was returned, against the cashier who made the sale. Sales still waiting on a phone show here once they are uploaded.</p>
+  </section>
+  <section id="business-settings" class="panel settings" data-parent="settings" hidden>
+    <button type="button" class="back" data-open="settings">‹ Settings</button>
+    <h2>Shop name</h2>
+    <form id="business-form" class="fields">
+      <label>Name on screens and receipts<input name="business" required maxlength="60"></label>
+      <button type="submit" class="primary">Save</button>
+    </form>
+  </section>
+  <section id="threadline-connect" class="panel settings" data-parent="settings" hidden>
+    <button type="button" class="back" data-open="settings">‹ Settings</button>
+    <h2>Threadline</h2>
+    <p id="threadline-status"></p>
+    <p>When a phone number is typed at checkout, that customer appears in Threadline with their name, phone, email, last stall purchase and total. Sales without a phone number are not sent. Nobody is marked as having agreed to marketing; record that in Threadline yourself.</p>
+    <form id="threadline-form" class="fields">
+      <label>Address from Threadline<input name="address" type="url" required maxlength="200" autocomplete="off" placeholder="https://threadline.zoftiq.com/api/inbound/…"></label>
+      <p>In Threadline open Settings, AI and integrations, Other data. Add a source called StallMate and copy its address.</p>
+      <button type="submit" class="primary">Connect</button>
+    </form>
+    <button type="button" id="threadline-off" hidden>Disconnect</button>
+  </section>
+  <section id="chat-settings" class="panel settings" data-parent="settings" hidden>
+    <button type="button" class="back" data-open="settings">‹ Settings</button>
+    <h2>Help chat</h2>
+    <p>Press Ask at the top of any page. It finds the steps. With your own AI key it also answers in your words.</p>
+    <form id="chat-form" class="fields">
+      <label class="check"><input type="checkbox" name="ownAi"> <span><strong>People may use their own AI key</strong><small>Each person adds their own. What they type and our help text go to the AI company they choose.</small></span></label>
+      <label class="check"><input type="checkbox" name="records"> <span><strong>The chat may answer from the shop's records</strong><small>Such as “How much did I sell today?”. What an answer needs is then sent to the AI company of that person's key: products, prices, stock, sales totals, cashiers' names and stall names, only what their login can see. Never customers' names, phone numbers or emails. Gemini never gets any of it.</small></span></label>
+      <button type="submit" class="primary">Save</button>
+    </form>
   </section>
   <section id="discount-settings" class="panel settings" data-parent="settings" hidden>
     <button type="button" class="back" data-open="settings">‹ Settings</button>
@@ -350,7 +394,7 @@
 <dialog id="scanner-dialog" aria-labelledby="scanner-title"><h2 id="scanner-title">Scan a barcode</h2><video playsinline muted hidden></video><p role="status"></p><button type="button">Close scanner</button></dialog>
 <dialog id="label-dialog" aria-labelledby="label-title"><h2 id="label-title">Scan a product label</h2><video playsinline muted hidden></video><p role="status"></p><button type="button">Close scanner</button><div id="label-matches" aria-live="polite"></div></dialog>
 <dialog id="held-dialog"><h2>Bills on hold</h2><p>They are kept on this device only. Stock is taken off when the bill is recorded.</p><div id="held-list"></div><form method="dialog" class="actions"><button>Close</button></form></dialog>
-<section id="print-area" hidden></section>
+<div id="print-area" hidden></div>
 <dialog id="receipt-dialog"><div id="receipt"></div><form method="dialog" class="actions"><button class="primary">Close</button></form></dialog>
 <dialog id="today-dialog"><h2>Today's sales</h2><p id="today-note"></p><div id="today-list"></div><form method="dialog" class="actions"><button>Close</button></form></dialog>
 <dialog id="cashier-password-dialog"><form id="cashier-password-form" class="fields"><h2>Reset password</h2><p id="cashier-password-for"></p><label>New password (at least 6 characters)<input name="password" type="password" minlength="6" autocomplete="new-password" required></label><label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required></label><p id="cashier-password-error" role="alert"></p><div class="actions"><button type="button" id="cancel-cashier-password">Cancel</button><button type="submit" class="primary">Save password</button></div></form></dialog>

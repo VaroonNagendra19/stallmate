@@ -124,7 +124,7 @@ export function stallLists({ byId, element, button, run, money, clock, selectVie
       return cells(row, product(item, money(item.price) + (line?.sold ? ' · ' + line.sold + ' sold' : '')), free(item), input);
     }));
     if (!rows.length) {
-      const cell = element('td', query ? 'No matching products.' : 'No TSLC product has free stock there. Add or move the stock in Zoho first, then press Refresh all from Zoho under Stall stock.');
+      const cell = element('td', query ? 'No matching products.' : 'No product has free stock there. Add or move the stock in Zoho first, then press Refresh all from Zoho under Stall stock.');
       cell.colSpan = 3;
       const row = element('tr');
       row.append(cell);

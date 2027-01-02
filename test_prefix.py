@@ -124,6 +124,7 @@ class SettingsTest(unittest.TestCase):
                                     "location_id": STALL, "customer_id": "77", "accounts_url": base, "api_url": base, **settings}))
         config = zoho.load_config(path)
         ledger = Ledger(self.dir / "ledger.sqlite3")
+        ledger.keep_tslc()
         return zoho.ZohoSync(config, ledger, zoho.ZohoClient(config, min_interval=0)), ledger
 
     def test_default_prefix_is_tslc(self):
@@ -139,6 +140,7 @@ class SettingsTest(unittest.TestCase):
 
     def test_upgrade_clears_the_old_copy_and_keeps_barcodes(self):
         ledger = Ledger(self.dir / "ledger.sqlite3")
+        ledger.keep_tslc()
         with sqlite3.connect(self.dir / "ledger.sqlite3") as db:  # the table as the previous version made it
             db.executescript("""
                 CREATE TABLE zoho_items (item_id TEXT PRIMARY KEY, name TEXT NOT NULL, sku TEXT NOT NULL, price INTEGER NOT NULL,

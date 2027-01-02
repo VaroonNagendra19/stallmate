@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1d4a36">
+<title>Help · StallMate</title>
+<link rel="stylesheet" href="/pages.css">
+<script type="module" src="./help.js"></script>
+</head>
+<body>
+<header><a class="brand" href="./"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#1d4a36"/><path fill="none" stroke="#f2c14e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M9 12h4l3 14h13l3-10H15"/><circle cx="18" cy="31" r="2" fill="#f2c14e"/><circle cx="28" cy="31" r="2" fill="#f2c14e"/></svg><span>StallMate</span></a></header>
+<main class="help">
+<p><a href="./">‹ Back to my shop</a></p>
+<section class="card">
+  <h1>Ask us</h1>
+  <p>Send the StallMate team a question or tell us what went wrong. You find our answer on this page, and the shop's owner gets an email too.</p>
+  <form id="ask-form">
+    <label>What is it about?<input name="subject" required maxlength="120" placeholder="For example: the scanner does not open"></label>
+    <label>Your question<textarea name="text" rows="4" required maxlength="4000"></textarea><small>Please do not write passwords here.</small></label>
+    <button class="primary">Send</button>
+  </form>
+  <p class="address" role="status" id="sent" hidden>Sent. Our answer will show below.</p>
+  <p class="error" role="alert" id="problem" hidden></p>
+</section>
+<h2>Your questions</h2>
+<div id="list"></div>
+</main>
+<footer>StallMate by <a href="https://zoftiq.com/stallmate.html">Zoftiq</a> · <a href="/terms">Terms</a> · <a href="mailto:support@zoftiq.com">support@zoftiq.com</a></footer>
+</body>
+</html>

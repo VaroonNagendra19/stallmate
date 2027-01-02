@@ -1,0 +1,343 @@
+"""Many shops on one server: each is apart from the others, new ones wait for approval, and plans are kept to."""
+import json
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+import server
+import shops
+from shops import ShopsServer, today
+
+CONSOLE, SETUP, OWNER = "a-long-admin-password", "one-time-setup-code", "owner-pass-1"
+
+
+class ShopsCase(unittest.TestCase):
+    def setUp(self):
+        # Slow hashing is checked in test_safety. Here it would only take time.
+        fast = patch.object(server, "PASSWORD_ROUNDS", 1000)
+        fast.start()
+        self.addCleanup(fast.stop)
+        files = tempfile.TemporaryDirectory()
+        self.addCleanup(files.cleanup)
+        self.folder = Path(files.name)
+        self.start()
+
+    def start(self):
+        self.server = ShopsServer(0, self.folder, console_host="admin.test", setup_code=SETUP)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def ask(self, method, path, body=None, cookie="", host=None, origin=None):
+        conn = HTTPConnection("127.0.0.1", self.server.server_port)
+        host = host or f"127.0.0.1:{self.server.server_port}"
+        headers = {"Cookie": cookie, "Host": host}
+        if body is not None:
+            headers |= {"Content-Type": "application/json", "Origin": origin or ("https://" if host == "admin.test" else "http://") + host}
+        try:
+            conn.request(method, path, None if body is None else json.dumps(body), headers)
+            response = conn.getresponse()
+            raw = response.read()
+            data = json.loads(raw) if "json" in response.getheader("Content-Type", "") else raw.decode(errors="replace")
+            return response.status, data, response.getheader("Set-Cookie") or response.getheader("Location") or ""
+        finally:
+            conn.close()
+
+    def sign_up(self, name="Green Leaf", **changes):
+        status, data, _ = self.ask("POST", "/api/signup", {"shop": name, "owner": "Asha", "email": "Asha@Example.com", "phone": "98765 43210",
+                                                           "password": OWNER, "agree": True, **changes})
+        return (status, data) if changes or status != 200 else data["code"]
+
+    def sign_in(self, code, password=OWNER, **more):
+        status, data, cookie = self.ask("POST", f"/s/{code}/api/login", {"role": "admin", "password": password, **more})
+        self.assertEqual(status, 200, data)
+        return cookie.split(";")[0]
+
+    def console(self):
+        if not self.server.directory.console_secret():
+            self.assertEqual(self.ask("POST", "/api/setup", {"code": SETUP, "password": CONSOLE}, host="admin.test")[0], 200)
+        status, _, cookie = self.ask("POST", "/api/login", {"password": CONSOLE}, host="admin.test")
+        self.assertEqual(status, 200)
+        self.assertIn("Secure", cookie)
+        return cookie.split(";")[0]
+
+    def manage(self, code, action, expect=200, **more):
+        self.admin = getattr(self, "admin", None) or self.console()
+        status, data, _ = self.ask("POST", "/api/shops", {"code": code, "action": action, **more}, self.admin, "admin.test")
+        self.assertEqual(status, expect, data)
+        return data
+
+    def open_shop(self, name="Green Leaf"):
+        code = self.sign_up(name)
+        self.manage(code, "approve")
+        return code, self.sign_in(code)
+
+    def sale(self, sku="S1", **more):
+        return {"id": str(uuid4()), "device": str(uuid4()), "time": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                "payment": "Cash", "items": [{"sku": sku, "name": "Soap", "price": 5000, "quantity": 1}], "discount": 0, **more}
+
+    def product(self, code, cookie, sku="S1", stock=5):
+        status, data, _ = self.ask("POST", f"/s/{code}/api/products", {"action": "add", "products": [{"sku": sku, "name": "Soap", "price": 5000, "stock": stock}]}, cookie)
+        self.assertEqual(status, 200, data)
+
+    def stock(self, code, cookie):
+        return {p["sku"]: p["stock"] for p in self.ask("GET", f"/s/{code}/api/catalog", cookie=cookie)[1].get("products", [])}
+
+
+class SignUpTest(ShopsCase):
+    def test_a_new_shop_waits_for_approval(self):
+        code = self.sign_up()
+        self.assertRegex(code, r"^green-leaf-[a-z2-9]{5}$")
+        cookie = self.sign_in(code)
+        session = self.ask("GET", f"/s/{code}/api/session", cookie=cookie)[1]
+        self.assertEqual([session["standing"]["state"], session["business"], session["receiptPrefix"]], ["waiting", "Green Leaf", "SM"])
+        for method, path, body in (("GET", "catalog", None), ("POST", "sales", self.sale()), ("POST", "cashiers", {"name": "B", "password": "b-pass-1"})):
+            status, data, _ = self.ask(method, f"/s/{code}/api/{path}", body, cookie)
+            self.assertEqual([status, data["code"]], [403, "waiting"])
+        self.manage(code, "approve")
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/session", cookie=cookie)[1]["standing"],
+                         {"state": "trial", "until": (today() + timedelta(days=14)).isoformat(), "daysLeft": 15})
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/catalog", cookie=cookie)[0], 200)
+        self.manage(code, "approve", 400)
+
+    def test_what_sign_up_refuses(self):
+        for changes in ({"agree": False}, {"agree": "yes"}, {"email": "nobody"}, {"phone": "123"}, {"password": "short"}, {"shop": " "}, {"shop": "x" * 61}, {"owner": None}):
+            self.assertEqual(self.sign_up(**changes)[0], 400, changes)
+        self.assertEqual(self.server.directory.all(), [])
+
+    def test_it_keeps_who_agreed_to_what(self):
+        row = self.server.directory.find(self.sign_up())
+        self.assertEqual([row["email"], row["terms"], row["terms_ip"], row["state"]], ["asha@example.com", shops.TERMS, "127.0.0.1", "waiting"])
+        self.assertNotIn(OWNER, json.dumps(row))
+
+    def test_many_tries_from_one_place_are_stopped(self):
+        answers = [self.sign_up(f"Shop {n}", owner="Asha")[0] for n in range(12)]
+        self.assertEqual([answers.count(200), answers[-1]], [10, 429])
+
+    def test_any_name_makes_a_good_address(self):
+        for name in ("கடை", "--", "A & B's Café!", "x" * 60):
+            code = self.sign_up(name)
+            self.assertTrue(shops.CODE.fullmatch(code), code)
+            self.assertEqual(self.ask("GET", f"/s/{code}/")[0], 200)
+
+    def test_pages(self):
+        code = self.sign_up()
+        for path, words in (("/", "Open your shop"), ("/signup", "15 days free"), ("/terms", "Salem"), ("/reset", "new password"), (f"/s/{code}/", "Sign in to StallMate"), (f"/s/{code}/sw.js", "caches")):
+            status, text, _ = self.ask("GET", path)
+            self.assertEqual(status, 200, path)
+            self.assertIn(words, text)
+        self.assertEqual(self.ask("GET", f"/s/{code}")[0::2], (302, f"/s/{code}/"))
+        self.assertEqual(self.ask("GET", "/s/no-such-shop/")[0], 404)
+        for path in ("/api/session", "/server.py", "/shops.sqlite3", "/console.js", f"/s/{code}/ledger.sqlite3", f"/s/{code}/../../shops.sqlite3", "/s/../shops/", "/api/shops"):
+            self.assertEqual(self.ask("GET", path)[0], 404, path)
+        self.assertEqual(len(list((self.folder / "shops").iterdir())), 1)
+
+
+class ApartTest(ShopsCase):
+    def test_nothing_crosses_from_one_shop_to_another(self):
+        (one, a), (two, b) = self.open_shop("One"), self.open_shop("Two")
+        self.product(one, a, stock=5)
+        self.product(two, b, stock=9)
+        sale = self.sale()
+        self.assertEqual(self.ask("POST", f"/s/{one}/api/sales", {**sale, "check": True}, a)[0], 200)
+        self.assertEqual([self.stock(one, a), self.stock(two, b)], [{"S1": 4}, {"S1": 9}])
+        day = today().isoformat()
+        self.assertEqual([len(self.ask("GET", f"/s/{code}/api/sales?day={day}", cookie=cookie)[1]) for code, cookie in ((one, a), (two, b))], [1, 0])
+        # A sign-in of one shop is worth nothing in the other, in both directions.
+        for code, cookie in ((one, b), (two, a)):
+            for path in ("catalog", "cashiers", f"sales?day={day}", "backup"):
+                self.assertEqual(self.ask("GET", f"/s/{code}/api/{path}", cookie=cookie)[0], 401)
+            self.assertEqual(self.ask("POST", f"/s/{code}/api/sales", sale, cookie)[0], 401)
+        self.assertIsNone(self.ask("GET", f"/s/{two}/api/session", cookie=a)[1]["role"])
+
+    def test_cookies_stay_with_their_shop(self):
+        code = self.sign_up()
+        cookie = self.ask("POST", f"/s/{code}/api/login", {"role": "admin", "password": OWNER})[2]
+        self.assertIn(f"Path=/s/{code}/;", cookie)
+        self.assertIn("HttpOnly", cookie)
+
+    def test_the_same_cashier_name_in_two_shops(self):
+        (one, a), (two, b) = self.open_shop("One"), self.open_shop("Two")
+        for code, cookie, password in ((one, a, "ravi-pass-1"), (two, b, "ravi-pass-2")):
+            self.assertEqual(self.ask("POST", f"/s/{code}/api/cashiers", {"name": "Ravi", "password": password}, cookie)[0], 200)
+        sign_in = lambda code, password: self.ask("POST", f"/s/{code}/api/login", {"role": "cashier", "name": "ravi", "password": password})[0]
+        self.assertEqual([sign_in(one, "ravi-pass-1"), sign_in(one, "ravi-pass-2"), sign_in(two, "ravi-pass-2")], [200, 401, 200])
+
+    def test_wrong_passwords_in_one_shop_do_not_lock_another(self):
+        one, two = self.sign_up("One"), self.sign_up("Two")
+        for _ in range(11):
+            last = self.ask("POST", f"/s/{one}/api/login", {"role": "admin", "password": "wrong-pass"})[0]
+        self.assertEqual(last, 429)
+        self.sign_in(two)
+
+    def test_everything_is_there_after_a_restart(self):
+        code, cookie = self.open_shop()
+        self.product(code, cookie, stock=3)
+        self.server.shutdown()
+        self.server.server_close()
+        self.start()
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/catalog", cookie=cookie)[0], 401)
+        self.assertEqual(self.stock(code, self.sign_in(code)), {"S1": 3})
+
+    def test_backups_of_each_shop(self):
+        code, _ = self.open_shop()
+        self.server.daily()
+        self.assertEqual(len(list((self.folder / "shops" / code / "backups").glob("ledger-*.sqlite3"))), 1)
+        self.assertEqual(len(list((self.folder / "backups").glob("ledger-*.sqlite3"))), 1)
+
+
+class PlanTest(ShopsCase):
+    def over(self, code, **more):
+        self.server.directory.change(code, until=(today() - timedelta(days=1)).isoformat(), **more)
+
+    def test_when_the_days_are_over(self):
+        code, cookie = self.open_shop()
+        self.product(code, cookie)
+        self.over(code)
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/session", cookie=cookie)[1]["standing"]["state"], "ended")
+        status, data, _ = self.ask("POST", f"/s/{code}/api/sales", {**self.sale(), "check": True}, cookie)
+        self.assertEqual([status, data["code"]], [402, "ended"])
+        self.assertIn("free days are over", data["error"])
+        # A sale already made on a phone without internet is never lost, and everything can still be read.
+        self.assertEqual(self.ask("POST", f"/s/{code}/api/sales", self.sale(), cookie)[0], 200)
+        for path in ("catalog", "cashiers", "backup", f"sales?day={today().isoformat()}"):
+            self.assertEqual(self.ask("GET", f"/s/{code}/api/{path}", cookie=cookie)[0], 200, path)
+        self.assertEqual(self.ask("POST", f"/s/{code}/api/products", {"action": "remove", "sku": "S1"}, cookie)[0], 402)
+        self.manage(code, "extend", days=7)
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/session", cookie=cookie)[1]["standing"]["daysLeft"], 7)
+        self.assertEqual(self.ask("POST", f"/s/{code}/api/sales", {**self.sale(), "check": True}, cookie)[0], 200)
+
+    def test_plans(self):
+        code, cookie = self.open_shop()
+        add = lambda name: self.ask("POST", f"/s/{code}/api/cashiers", {"name": name, "password": f"pass-of-{name}"}, cookie)
+        for name in ("A", "B", "C"):
+            self.assertEqual(add(name)[0], 200)  # the free days have no limit
+        self.manage(code, "plan", plan="starter")
+        self.assertEqual(add("D")[0], 403)
+        session = self.ask("GET", f"/s/{code}/api/session", cookie=cookie)[1]
+        self.assertEqual([session["plan"]["name"], session["standing"]["state"], session["standing"]["daysLeft"]], ["Starter", "active", None])
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/items-sold?from=2027-01-01&to=2027-01-01", cookie=cookie)[0], 403)
+        self.manage(code, "plan", plan="custom", cashiers=4, price=250000)
+        self.assertEqual([add("D")[0], add("E")[0]], [200, 403])
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/items-sold?from=2027-01-01&to=2027-01-01", cookie=cookie)[0], 200)
+        self.manage(code, "plan", plan="growth", until=today().isoformat())
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/session", cookie=cookie)[1]["standing"]["daysLeft"], 1)
+        self.over(code)
+        self.assertIn("plan has ended", self.ask("POST", f"/s/{code}/api/sales", {**self.sale(), "check": True}, cookie)[1]["error"])
+        for wrong in ({"plan": "gold"}, {"plan": "custom"}, {"plan": "custom", "cashiers": 0, "price": 1}, {"plan": "growth", "until": "2020-01-01"}, {"plan": "growth", "until": "soon"}):
+            self.manage(code, "plan", 400, **wrong)
+        self.manage(code, "extend", 400, days=5)
+
+    def test_connections_follow_the_plan(self):
+        code, cookie = self.open_shop()
+        shop = self.server.shop(code)
+        with patch("threadline.ThreadlineSync.send_new", return_value=False):
+            address = "https://threadline.zoftiq.com/api/inbound/" + "a" * 32
+            self.assertEqual(self.ask("POST", f"/s/{code}/api/threadline", {"address": address}, cookie)[0], 200)
+            self.assertTrue(shop.threadline.thread)
+            self.manage(code, "plan", plan="starter")
+            self.assertIsNone(shop.threadline.thread)
+            self.assertTrue(shop.threadline.status()["connected"])  # what was set up stays
+            self.manage(code, "plan", plan="growth")
+            self.assertTrue(shop.threadline.thread)
+
+    def test_pause(self):
+        code, cookie = self.open_shop()
+        self.manage(code, "pause")
+        self.assertEqual(self.ask("POST", f"/s/{code}/api/sales", {**self.sale(), "check": True}, cookie)[1]["code"], "paused")
+        self.manage(code, "pause", 400)
+        self.manage(code, "resume")
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/session", cookie=cookie)[1]["standing"]["state"], "trial")
+
+
+class HelpTest(ShopsCase):
+    def setUp(self):
+        self.mails = []
+        sent = patch.object(shops, "send_mail", lambda *mail: self.mails.append(mail))
+        sent.start()
+        self.addCleanup(sent.stop)
+        super().setUp()
+
+    def test_a_shop_asks_and_we_answer(self):
+        code, cookie = self.open_shop()
+        other, stranger = self.open_shop("Other")
+        self.assertEqual([mail[1] for mail in self.mails], ["StallMate: Green Leaf signed up", "StallMate: Other signed up"])
+        ask = lambda body=None, shop=code, who=cookie: self.ask("POST" if body else "GET", f"/s/{shop}/api/help", body, who)
+        ours = lambda body=None, who=self.admin, host="admin.test": self.ask("POST" if body else "GET", "/api/tickets", body, who, host)
+        self.assertIn("Ask us", self.ask("GET", f"/s/{code}/help")[1])
+        self.assertEqual([ask(who="")[0], ask(who=stranger)[0], ours(who="")[0], ours(host=None)[0]], [401, 401, 401, 404])
+        self.assertEqual(ask({"action": "ask", "subject": " ", "text": "x"})[0], 400)
+        number = ask({"action": "ask", "subject": "Printer", "text": "Secret words", "page": "Settings", "trouble": "No paper"})[1]["tickets"][0]["id"]
+        self.assertEqual(self.mails[-1][:2], ("support@zoftiq.com", "StallMate: a question from Green Leaf"))
+        self.assertNotIn("Secret", "".join(self.mails[-1]))
+        self.assertNotIn("Printer", "".join(self.mails[-1]))
+        for step in ("read", "reply", "close"):
+            self.assertEqual(ask({"action": step, "id": number, "text": "x"}, other, stranger)[0], 404)
+        self.assertEqual(ask(None, other, stranger)[1], {"tickets": []})
+        hub = self.ask("GET", "/api/hub", cookie=self.admin, host="admin.test", origin="https://admin.zoftiq.com")
+        self.assertEqual(hub[:2], (200, {"companies": 2, "waiting": 0, "tickets": 1}))
+        self.assertEqual(self.ask("GET", "/api/hub", host="admin.test")[0], 401)
+        ticket = ours({"action": "reply", "id": number, "text": "Try again now."})[1]["ticket"]
+        self.assertEqual([ticket["company"], ticket["state"], len(ticket["messages"]), ticket["page"], ticket["trouble"]], ["Green Leaf", "answered", 2, "Settings", "No paper"])
+        self.assertEqual(self.mails[-1][0], "asha@example.com")
+        self.assertNotIn("Try again", self.mails[-1][2])
+        self.assertTrue(ask()[1]["tickets"][0]["unread"])
+        self.assertEqual(ask({"action": "read", "id": number})[1]["ticket"]["messages"][1]["text"], "Try again now.")
+        self.assertFalse(ask()[1]["tickets"][0]["unread"])
+        self.assertEqual(ask({"action": "reply", "id": number, "text": "Thanks"})[1]["tickets"][0]["state"], "open")
+        self.assertEqual(ours({"action": "close", "id": number})[1]["ticket"]["state"], "closed")
+        self.server.directory.change(code, until="2020-01-01")  # the days are over: help still works
+        self.assertIn("id", ask({"action": "ask", "subject": "Plan", "text": "I want to go on", "brief": True})[1])
+
+
+class ConsoleTest(ShopsCase):
+    def test_only_at_its_own_address_and_signed_in(self):
+        self.assertIn("StallMate admin", self.ask("GET", "/", host="admin.test")[1])
+        self.assertNotIn("StallMate admin", self.ask("GET", "/")[1])
+        self.assertEqual(self.ask("GET", "/signup", host="admin.test")[0], 401)
+        self.assertEqual(self.ask("GET", "/api/shops", host="admin.test")[0], 401)
+        code = self.sign_up()
+        owner, admin = self.sign_in(code), self.console()
+        self.assertEqual(self.ask("GET", "/api/shops", cookie=owner.replace("pos_session", "stallmate_admin"), host="admin.test")[0], 401)
+        self.assertEqual(self.ask("GET", "/api/shops", cookie=admin)[0], 404)
+        self.assertEqual(self.ask("GET", f"/s/{code}/", cookie=admin, host="admin.test")[0], 404)
+        self.assertEqual(self.ask("POST", "/api/shops", {"code": code, "action": "approve"}, admin, "admin.test", "https://evil.test")[0], 400)
+        listed = self.ask("GET", "/api/shops", cookie=admin, host="admin.test")[1]
+        self.assertEqual([listed[0]["code"], listed[0]["state"], listed[0]["cashiers"], listed[0]["lastSale"]], [code, "waiting", 0, None])
+        for secret in ("reset", "terms_ip", "digest"):
+            self.assertNotIn(secret, listed[0])
+
+    def test_setup_happens_once(self):
+        self.assertEqual(self.ask("POST", "/api/setup", {"code": "wrong", "password": CONSOLE}, host="admin.test")[0], 400)
+        self.assertEqual(self.ask("POST", "/api/setup", {"code": SETUP, "password": "short"}, host="admin.test")[0], 400)
+        admin = self.console()
+        self.assertEqual(self.ask("POST", "/api/setup", {"code": SETUP, "password": "another-long-one"}, host="admin.test")[0], 409)
+        other = self.console()
+        self.assertEqual(self.ask("POST", "/api/password", {"currentPassword": CONSOLE, "newPassword": "another-long-one"}, admin, "admin.test")[0], 200)
+        self.assertEqual([self.ask("GET", "/api/shops", cookie=c, host="admin.test")[0] for c in (admin, other)], [200, 401])
+        self.assertEqual(self.ask("POST", "/api/login", {"password": CONSOLE}, host="admin.test")[0], 401)
+
+    def test_a_new_password_link_works_once(self):
+        code, cookie = self.open_shop()
+        other, _ = self.open_shop("Other")
+        path = self.manage(code, "password-link")["path"]
+        token = path.split("#")[1].split(".")[1]
+        self.assertNotIn(token, json.dumps(self.server.directory.find(code)))
+        use = lambda code, token, password="brand-new-pass": self.ask("POST", "/api/reset", {"code": code, "token": token, "password": password})[0]
+        self.assertEqual([use(other, token), use(code, "wrong"), use(code, token, "short")], [400, 400, 400])
+        self.assertEqual([use(code, token), use(code, token)], [200, 400])
+        self.assertEqual(self.ask("GET", f"/s/{code}/api/catalog", cookie=cookie)[0], 401)  # signed out everywhere
+        self.sign_in(code, "brand-new-pass")
+        self.sign_in(other)
+        token = self.manage(code, "password-link")["path"].split(".")[1]
+        self.server.directory.change(code, reset_until="2020-01-01T00:00:00+00:00")
+        self.assertEqual(use(code, token), 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

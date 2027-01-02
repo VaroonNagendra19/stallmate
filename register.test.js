@@ -134,6 +134,18 @@ test('a discount on single items stays on those items', () => {
   assert.throws(() => addSale(stock(), new Map([['tea', 1]]), new Map([['tea', 1001]]), 'Cash', false, { id: 'c' }), /more than its price/);
 });
 
+test('reads a product spreadsheet, and says which row is wrong', async () => {
+  const { productsFromCsv } = await import('./register.js');
+  assert.deepEqual(productsFromCsv('\uFEFFName;SKU;Price;Stock\r\n"Soap; big";S1;₹ 1,200.50;4\r\n\r\nOil;O1;99;\r\n'), [
+    { name: 'Soap; big', sku: 'S1', barcode: '', price: 120050, stock: 4 }, { name: 'Oil', sku: 'O1', barcode: '', price: 9900, stock: null }]);
+  assert.deepEqual(productsFromCsv('Item name,Code,Rate,Barcode\n"The ""best"" soap",S1,10,8901')[0], { name: 'The "best" soap', sku: 'S1', barcode: '8901', price: 1000, stock: null });
+  assert.throws(() => productsFromCsv('Name,Price\nSoap,1'), /column called SKU/);
+  assert.throws(() => productsFromCsv('Name,SKU,Price\nSoap,S1,1\nOil,O1,abc'), /Row 3: check the price/);
+  assert.throws(() => productsFromCsv('Name,SKU,Price,Barcode\nSoap,S1,1,8.90E+12'), /shortened by Excel/);
+  assert.throws(() => productsFromCsv('Name,SKU,Price,Stock\nSoap,S1,1,2.5'), /whole number/);
+  assert.throws(() => productsFromCsv('Name,SKU,Price\n'), /no products/);
+});
+
 test('a device moves to the first stall list, and asks when there are several', () => {
   const list = id => ({ id, products: [{ sku: id, stock: 1 }] });
   const state = { mainProducts: [{ sku: 'main', stock: 9 }], lists: [] };

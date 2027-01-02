@@ -157,6 +157,47 @@ export function nextCatalogue(saved, answer, pending = []) {
   return products;
 }
 
+/** Products from a CSV file with a heading row: what the server needs, in paise. Problems name the row, as a spreadsheet counts it. */
+export function productsFromCsv(text) {
+  const rows = [];
+  let row = [], cell = '', quoted = false;
+  const input = text.replace(/^\uFEFF/, '');
+  const separator = (/^[^\r\n]*/.exec(input)[0].match(/;/g) ?? []).length > (/^[^\r\n]*/.exec(input)[0].match(/,/g) ?? []).length ? ';' : ',';
+  for (let at = 0; at <= input.length; at++) {
+    const letter = input[at];
+    if (quoted && letter !== undefined) {
+      if (letter !== '"') cell += letter;
+      else if (input[at + 1] === '"') { cell += '"'; at++; } else quoted = false;
+    } else if (letter === '"' && !cell) quoted = true;
+    else if (letter === separator || letter === '\n' || letter === undefined) {
+      row.push(cell.trim());
+      cell = '';
+      if (letter !== separator) { rows.push(row); row = []; }
+    } else cell += letter === '\r' ? '' : letter;
+  }
+  const head = (rows.shift() ?? []).map(name => name.toLowerCase().replace(/[^a-z]/g, ''));
+  const column = (...names) => head.findIndex(name => names.includes(name));
+  const at = { name: column('name', 'productname', 'product', 'item', 'itemname'), sku: column('sku', 'code', 'itemcode', 'productcode'),
+    price: column('price', 'sellingprice', 'rate', 'mrp', 'pricers', 'priceinr'), barcode: column('barcode', 'ean', 'upc'), stock: column('stock', 'quantity', 'qty', 'startingquantity') };
+  for (const key of ['name', 'sku', 'price']) if (at[key] < 0) throw new Error('The file needs a column called ' + { name: 'Name', sku: 'SKU', price: 'Price' }[key] + ' in its first row.');
+  const products = [];
+  for (const [number, cells] of rows.entries()) {
+    if (!cells.some(Boolean)) continue;
+    const get = key => at[key] < 0 ? '' : cells[at[key]] ?? '';
+    const where = 'Row ' + (number + 2) + ': ';
+    // Excel turns a long barcode into 8.90E+12 and the real digits are lost.
+    if (/^\d(\.\d+)?E\+\d+$/i.test(get('barcode'))) throw new Error(where + 'the barcode was shortened by Excel. Make that column Text or a whole number, then save again.');
+    let price;
+    try { price = paise(get('price').replace(/^(₹|rs\.?|inr)\s*/i, '').replaceAll(',', '')); } catch { throw new Error(where + 'check the price.'); }
+    const stock = get('stock').replaceAll(',', '');
+    if (stock && !/^\d+(\.0+)?$/.test(stock)) throw new Error(where + 'the stock has to be a whole number.');
+    if (!get('name') || !get('sku')) throw new Error(where + 'the name or SKU is empty.');
+    products.push({ name: get('name'), sku: get('sku'), barcode: get('barcode'), price, stock: stock ? Number(stock) : null });
+  }
+  if (!products.length) throw new Error('The file has no products under its first row.');
+  return products;
+}
+
 /** The products of an open stall list on this device: what the server says is left, less sales not yet uploaded. */
 export function listProducts(list, pending = []) {
   return nextCatalogue([], { products: list.products }, pending.filter(sale => sale.list === list.id));
