@@ -44,8 +44,9 @@ class HelpChatBrowserTest(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         now = "2027-01-01T00:00:00+00:00"
-        self.server.directory.add(code="leaf-1", name="Green Leaf Stall", owner="Asha", email="a@example.com", phone="1", created=now, terms="1", terms_time=now, terms_ip="", terms_browser="",
+        self.server.directory.add(code="leaf-1", name="Green Leaf Stall", owner="Asha", email="a@example.com", phone="1", created=now, terms=shops.TERMS, terms_time=now, terms_ip="", terms_browser="",
                                   state="open", until=(shops.today() + timedelta(days=9)).isoformat())
+        self.server.directory.accept("leaf-1", "Asha", "a@example.com", "", "", "sign_up")
         self.shop = self.server.shop("leaf-1")
         self.shop.ledger.set_business("Green Leaf Stall")
         self.shop.passwords.update(self.shop.ledger.save_passwords({"admin": OWNER}))
