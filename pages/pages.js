@@ -31,7 +31,16 @@ const show = id => {
   scrollTo(0, 0);
 };
 
+// Inside our iPhone app, shops are only opened. They are made on the website.
+if (window.ZoftiqApp) document.querySelector('.after a[href="/signup"]')?.parentElement.remove();
+
 onSubmit('open-shop', async ({ code }) => {
+  // In the iPhone app, a shop on an address of its own opens by that address.
+  const own = code.value.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0];
+  if (own !== location.host && window.ZoftiqApp?.hosts?.includes(own)) {
+    location.href = 'https://' + own + '/';
+    return;
+  }
   // People paste the whole address as often as the code alone.
   const typed = code.value.trim().toLowerCase().replace(/\/+$/, '').split('/').pop();
   if (!/^[a-z0-9-]+$/.test(typed)) throw new Error('A shop code has only letters, numbers and dashes.');

@@ -1788,6 +1788,11 @@ function toggleLoginName() {
   byId('login-form').elements.name.required = cashier;
 }
 byId('login-form').elements.role.addEventListener('change', toggleLoginName);
+// Our iPhone app opens on the last shop, so its sign-in page has the way to another one.
+if (window.ZoftiqApp?.hosts?.length) {
+  byId('other-shop').querySelector('a').href = 'https://' + window.ZoftiqApp.hosts[0] + '/';
+  byId('other-shop').hidden = false;
+}
 toggleLoginName();
 
 async function loadCashiers() {
