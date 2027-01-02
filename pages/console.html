@@ -5,45 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>StallMate admin</title>
-<link rel="stylesheet" href="/pages.css">
-<script type="module" src="/console.js"></script>
-<script type="module" src="/tickets.js"></script>
+<link rel="stylesheet" href="/look.css">
 </head>
-<body class="console">
-<header><span class="brand"><svg class="mark" viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#1d4a36"/><path fill="none" stroke="#f2c14e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M9 12h4l3 14h13l3-10H15"/><circle cx="18" cy="31" r="2" fill="#f2c14e"/><circle cx="28" cy="31" r="2" fill="#f2c14e"/></svg><span>StallMate admin</span></span><div class="row" id="account" hidden><span id="who"></span><a class="all-apps">All apps</a><button type="button" id="change-password">Change password</button><button type="button" id="sign-out">Sign out</button></div></header>
-<main class="wide">
-<nav class="parts" id="parts" aria-label="Pages" hidden><a href="#shops">Shops <b id="waiting-count" hidden></b></a><a href="#help">Help requests <b id="ticket-count" hidden></b></a></nav>
-<section class="card" id="sign-in" hidden>
-  <h1 id="sign-in-title">Sign in</h1>
-  <form id="sign-in-form">
-    <label id="code-box" hidden>Setup code<input name="code" autocomplete="off"></label>
-    <label>Password<input name="password" type="password" required maxlength="200" autocomplete="current-password"></label>
-    <button class="primary">Continue</button>
-  </form>
-  <p class="fine">Or open this page from <a class="all-apps">the page with all our apps</a>, with your own sign-in.</p>
-</section>
-<section id="shops" hidden>
-  <div class="tiles" id="totals"></div>
-  <div class="tabs" role="group" aria-label="Show" id="filters"></div>
-  <input type="search" id="find" placeholder="Find a shop, owner, email or phone" aria-label="Find a shop">
-  <div id="list"></div>
-  <p class="fine">This page shows who the shops are and their plans. Their sales stay with them.</p>
-</section>
-<section id="tickets" hidden>
-  <div class="tabs" role="group" aria-label="Show" id="ticket-filters"></div>
-  <div id="ticket-list" class="list"></div>
-</section>
-<section id="ticket" hidden>
-  <p><a href="#help">Back to all help requests</a></p>
-  <div class="shop"><div class="top"><div><h2 id="ticket-subject"></h2><small id="ticket-from"></small></div><span class="pill" id="ticket-state"></span></div>
-    <p class="fine" id="ticket-where" hidden></p>
-    <div id="ticket-talk" class="talk"></div>
-    <form id="ticket-form"><label>Your answer<textarea name="text" rows="4" required maxlength="4000"></textarea></label>
-      <div class="row"><button class="primary">Send answer</button><button value="close">Send and close</button><button type="button" id="ticket-switch"></button></div></form>
-  </div>
-</section>
-<p class="error" role="alert" id="problem" hidden></p>
-</main>
-<dialog id="ask"><form method="dialog"><h2></h2><div id="ask-fields"></div><p class="error" role="alert" hidden></p><div class="row end"><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div></form></dialog>
-</body>
+<body><div id="page"></div><noscript>This page needs JavaScript.</noscript>
+<script src="/look.js"></script><script src="/console.js"></script><script src="/admin.js"></script></body>
 </html>

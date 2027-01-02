@@ -139,7 +139,10 @@ class Tickets:
 
     def ours(self, body):
         """On our admin page."""
-        full = lambda row: {**self.view(row), "code": row["code"], "company": (self.find(row["code"]) or {"name": row["code"]})["name"]}
+        def latest(number):
+            found = self.rows("SELECT ours, text, COUNT(*) OVER () AS n FROM ticket_messages WHERE ticket=? ORDER BY rowid DESC LIMIT 1", number)
+            return {"messages": found[0]["n"], "last": {"ours": bool(found[0]["ours"]), "text": " ".join(found[0]["text"].split())[:160]}} if found else {}
+        full = lambda row: {**self.view(row), **latest(row["id"]), "code": row["code"], "company": (self.find(row["code"]) or {"name": row["code"]})["name"]}
         step = body.get("action")
         if not step:
             return {"tickets": [full(row) for row in self.rows("SELECT * FROM tickets ORDER BY state='open' DESC, updated DESC LIMIT 500")]}

@@ -36,7 +36,9 @@ TERMS = "2027-01-02"  # change this when the wording of pages/terms.html changes
 CODE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PAGES = {"/": "home.html", "/signup": "signup.html", "/reset": "reset.html", "/terms": "terms.html",
          "/pages.css": "pages.css", "/pages.js": "pages.js"}
-CONSOLE_PAGES = {"/": "console.html", "/console.js": "console.js", "/tickets.js": "tickets.js", "/pages.css": "pages.css"}
+CONSOLE_PAGES = {"/": "console.html", "/admin.js": "admin.js", "/console.js": "look/console.js", "/look.js": "look/look.js", "/look.css": "look/look.css"}
+# This page's own password has no second step, so on our server it is off: everyone comes from the team's one sign-in, which asks for a code.
+PASSWORD = os.environ.get("PASSWORD_SIGN_IN") != "off"
 HELP_PAGES = {"/help": "help.html", "/help.js": "help.js"}
 # The page with all our apps. It may read how many shops wait and how many questions are open, and nothing else.
 HUB = hub.HUB
@@ -44,7 +46,8 @@ HUB = hub.HUB
 PARTS = {"approve": "approve", "password-link": "approve", "extend": "money", "plan": "money", "pause": "money", "resume": "money"}
 STARTED = datetime.now(timezone.utc).isoformat(timespec="seconds")
 SUPPORT = os.environ.get("SUPPORT_MAIL", "support@zoftiq.com")
-FONTS = {f"/fonts/poppins-{weight}.woff2": ROOT / f"fonts/poppins-{weight}.woff2" for weight in (400, 500, 600)}
+FONTS = {**{f"/fonts/poppins-{weight}.woff2": ROOT / f"fonts/poppins-{weight}.woff2" for weight in (400, 500, 600)},
+         **{f"/{name}.woff2": ROOT / f"pages/look/{name}.woff2" for name in ("jakarta", "jakarta-ext")}}
 # Our own hash for links and codes: they are long and random, so one round is enough.
 digest = lambda text: hashlib.sha256(text.encode()).hexdigest()
 log = logging.getLogger("stallmate")
@@ -440,8 +443,8 @@ class ShopsHandler(Handler):
 
     def asking(self, token):
         """Our own password here (everything), or someone from the team's one sign-in with their own parts."""
-        if token:
-            return {"parts": hub.EVERYTHING, "name": None}
+        if token and PASSWORD:
+            return {"parts": hub.EVERYTHING, "name": None, "owner": True}
         found = re.search(r"(?:^|; )__Host-team-stall=([\w-]{20,100})", self.headers.get("Cookie", "")) or re.fullmatch(r"Hub ([\w-]{20,100})", self.headers.get("Authorization", ""))
         return hub.who(found.group(1)) if found else None
 
@@ -479,8 +482,11 @@ class ShopsHandler(Handler):
         if action == ("GET", "/api/hub"):
             return self.hub()
         if action == ("GET", "/api/session"):
-            return self.reply({"signedIn": bool(person), "setup": not secret and bool(self.server.setup_code), "hub": HUB,
-                               **({"parts": list(person["parts"]), "name": person["name"]} if person else {})})
+            return self.reply({"signedIn": bool(person), "setup": PASSWORD and not secret and bool(self.server.setup_code), "hub": HUB, "password": PASSWORD,
+                               **({"parts": list(person["parts"]), "name": person["name"], "email": person.get("email"), "owner": bool(person.get("owner"))} if person else {})})
+        if not PASSWORD and action in (("POST", "/api/setup"), ("POST", "/api/login"), ("POST", "/api/password")):
+            self.read_body()
+            raise ClientError(403, "Sign in on the page with all our apps.")
         if action == ("POST", "/api/setup"):
             body = self.read_body()
             if secret or not self.server.setup_code:
@@ -537,6 +543,8 @@ class ShopsHandler(Handler):
             shop = {key: value for key, value in shop.items() if key not in ("owner", "email", "phone")}
         if "money" not in parts:
             shop = {**{key: value for key, value in shop.items() if key != "price"}, "events": []}
+        if not self.person.get("owner"):
+            shop = {key: value for key, value in shop.items() if key != "terms"}
         return shop
 
     def hub(self):
@@ -569,8 +577,9 @@ class ShopsHandler(Handler):
         with closing(ledger.connect()) as db:
             last = db.execute("SELECT MAX(day) FROM sales").fetchone()[0]
             people = db.execute("SELECT COUNT(*) FROM cashiers WHERE active=1").fetchone()[0]
-        return {**{key: row[key] for key in ("code", "name", "owner", "email", "phone", "created", "plan", "until", "price")},
-                "limit": row["cashiers"], "state": standing(row), "cashiers": people, "lastSale": last, "events": self.server.directory.events(row["code"])}
+        return {**{key: row[key] for key in ("code", "name", "owner", "email", "phone", "created", "plan", "until")},
+                "price": plans.price(row), "limit": (plan_of(row) or {}).get("cashiers"),
+                "terms": {"version": row["terms"], "time": row["terms_time"], "ip": row["terms_ip"], "browser": row["terms_browser"]}, "state": standing(row), "cashiers": people, "lastSale": last, "events": self.server.directory.events(row["code"])}
 
     def change_shop(self, body):
         code, step, directory = body.get("code"), body.get("action"), self.server.directory
