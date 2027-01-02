@@ -197,7 +197,7 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
     if (allowed && ai) {
       parts.push(element('small', records && !ai.records ? ai.label + ' may learn from what it is sent, so it gets none of the shop\'s records. For those, connect ' + providers.filter(p => p.records).map(p => p.label + (p.free ? ' (free)' : '')).join(', ').replace(/, ([^,]*)$/, ' or $1') + '.'
         : help.basic ? admin ? 'This is basic Ask: it explains how to do things. Full Ask also answers from your records and sets things up. It comes with a bigger plan or as an add-on.' : ''
-        : !records && admin ? 'It does not see your sales or stock. You can allow that under Settings, AI.' : ''),
+        : !records && admin ? 'It does not see your sales or stock. You can allow that under Settings, AI for your team.' : ''),
       make('div', { className: 'controls' }, press('AI key', () => { keyForm = true; draw(); }), admin && goTo({ label: 'AI settings', view: 'chat-settings' })));
     }
     return parts;
@@ -261,7 +261,7 @@ export function helpChat({ byId, element, api, openView, currentView, isAdmin, l
 
   byId('chat-key').addEventListener('click', async () => { if (panel.hidden) await show(); keyForm = true; draw(); });
 
-  // ---- Settings, AI ----
+  // ---- Settings, AI for your team ----
   const settings = byId('chat-form');
   async function loadSettings() {
     // Held until they are known, so a late answer never replaces what was ticked.
