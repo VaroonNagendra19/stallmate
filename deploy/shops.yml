@@ -16,6 +16,7 @@ services:
       STALLMATE_ADMIN_HOST: stallmate-admin.zoftiq.com
       STALLMATE_SETUP_CODE: ${STALLMATE_SETUP_CODE}
       PYTHONUNBUFFERED: "1"
+      PASSWORD_SIGN_IN: "off"   # only the team's one sign-in, which asks for a code
       MAIL_FROM: no-reply@zoftiq.com
     volumes:
       - home:/home/node

@@ -5,12 +5,18 @@ The website's plan list must say the same as this table."""
 import os
 
 PLANS = {
-    "starter": {"name": "Starter", "cashiers": 2, "open": ()},
-    "growth": {"name": "Growth", "cashiers": 5, "open": ("items-sold", "threadline")},
-    "business": {"name": "Business", "cashiers": 15, "open": ("items-sold", "threadline", "zoho")},
+    "starter": {"name": "Starter", "price": 299, "cashiers": 2, "open": ()},
+    "growth": {"name": "Growth", "price": 599, "cashiers": 5, "open": ("items-sold", "threadline")},
+    "business": {"name": "Business", "price": 999, "cashiers": 15, "open": ("items-sold", "threadline", "zoho")},
     "custom": {"name": "Custom", "cashiers": None, "open": ("items-sold", "threadline", "zoho")},
 }
 NAMES = {"items-sold": "Items sold by cashier", "threadline": "The Threadline connection", "zoho": "The Zoho Books connection"}
+
+
+def price(row):
+    """What a shop pays a month, in paise and before GST. Custom has its own."""
+    plan = PLANS.get(row["plan"]) or {}
+    return plan["price"] * 100 if "price" in plan else row["price"]
 
 
 def current():

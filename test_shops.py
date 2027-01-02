@@ -2,6 +2,7 @@
 import json
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
+import hub as team
 import server
 import shops
 from shops import ShopsServer, today
@@ -280,6 +282,7 @@ class HelpTest(ShopsCase):
             self.assertEqual(ask({"action": step, "id": number, "text": "x"}, other, stranger)[0], 404)
         self.assertEqual(ask(None, other, stranger)[1], {"tickets": []})
         hub = self.ask("GET", "/api/hub", cookie=self.admin, host="admin.test", origin="https://admin.zoftiq.com")
+        self.assertTrue(hub[1].pop("tech")["since"])
         self.assertEqual(hub[:2], (200, {"companies": 2, "waiting": 0, "tickets": 1}))
         self.assertEqual(self.ask("GET", "/api/hub", host="admin.test")[0], 401)
         ticket = ours({"action": "reply", "id": number, "text": "Try again now."})[1]["ticket"]
@@ -293,6 +296,62 @@ class HelpTest(ShopsCase):
         self.assertEqual(ours({"action": "close", "id": number})[1]["ticket"]["state"], "closed")
         self.server.directory.change(code, until="2020-01-01")  # the days are over: help still works
         self.assertIn("id", ask({"action": "ask", "subject": "Plan", "text": "I want to go on", "brief": True})[1])
+
+
+class TeamTest(ShopsCase):
+    """Our one sign-in opening the admin page, with a stand-in for the page that keeps the people."""
+    PEOPLE = {"owner": ["approve", "money", "support", "contacts", "tech"], "money": ["money"], "support": ["support"], "contacts": ["contacts"], "dev": ["tech"]}
+
+    def setUp(self):
+        super().setUp()
+        self.passes, self.asked = dict.fromkeys(self.PEOPLE, True), []
+        team.seen.clear()
+
+    def answer(self, what, **body):
+        self.asked.append(what)
+        name = body.get("pass") or body.get("grant", "").split("_")[0]
+        if name not in self.PEOPLE or (what == "redeem" and not self.passes.pop(name, False)):
+            return None
+        return {"name": name.title(), "parts": self.PEOPLE[name], "until": (time.time() + 3600) * 1000, "grant": name + "_" + "x" * 40}
+
+    def enter(self, one_time, origin="https://admin.zoftiq.com"):
+        conn = HTTPConnection("127.0.0.1", self.server.server_port)
+        conn.request("POST", "/api/enter", "pass=" + one_time, {"Host": "admin.test", "Origin": origin, "Content-Type": "application/x-www-form-urlencoded"})
+        response = conn.getresponse()
+        response.read()
+        conn.close()
+        return response.status, response.getheader("Location"), (response.getheader("Set-Cookie") or "").split(";")[0]
+
+    def test_each_person_gets_their_part_and_nothing_more(self):
+        code = self.sign_up()
+        with patch.object(team, "ask", self.answer):
+            cookies = {name: self.enter(name) for name in self.PEOPLE}
+            self.assertTrue(all(got[:2] == (303, "/") and got[2].startswith("__Host-team-stall=") for got in cookies.values()))
+            self.assertEqual(self.enter("owner"), (303, "https://admin.zoftiq.com", ""))  # the same pass again
+            self.assertEqual(self.enter("owner", "https://someone.example")[0], 403)
+            ask = lambda name, method, path, body=None: self.ask(method, path, body, cookies[name][2], "admin.test")[:2]
+            act = lambda name, step, **more: ask(name, "POST", "/api/shops", {"code": code, "action": step, **more})[0]
+            self.assertEqual(ask("owner", "GET", "/api/session")[1]["name"], "Owner")
+            for name in ("money", "support", "contacts", "dev"):
+                self.assertEqual([act(name, "approve"), act(name, "password-link")], [403, 403])
+            self.assertEqual(act("owner", "approve"), 200)
+            for name in ("support", "contacts", "dev"):
+                self.assertEqual([act(name, "pause"), act(name, "extend", days=1), act(name, "plan", plan="growth", until=None)], [403] * 3)
+            self.assertEqual(act("money", "plan", plan="growth", until=None), 200)
+            shop = {name: ask(name, "GET", "/api/shops")[1][0] for name in ("owner", "money", "support", "contacts")}
+            self.assertFalse({"email", "phone", "owner"} & shop["money"].keys())
+            self.assertFalse({"email", "phone", "owner", "price"} & shop["support"].keys())
+            self.assertEqual(("email" in shop["contacts"], "price" in shop["contacts"]), (True, False))
+            self.assertIn("by Money", shop["owner"]["events"][0]["what"] + shop["owner"]["events"][1]["what"])
+            self.assertEqual([ask(name, "GET", "/api/tickets")[0] for name in ("support", "money", "contacts", "dev")], [200, 403, 403, 403])
+            self.assertEqual(ask("dev", "GET", "/api/shops")[0], 403)
+            self.assertEqual(ask("money", "GET", "/api/hub")[1], {"companies": 1})
+            self.assertEqual(list(ask("dev", "GET", "/api/hub")[1]), ["tech"])
+            self.assertEqual(ask("money", "POST", "/api/password", {"currentPassword": "x", "newPassword": "y" * 12})[0], 400)
+            self.PEOPLE = {**self.PEOPLE, "money": ["tech"]}  # a change of role counts once the minute is over
+            team.seen.clear()
+            self.assertEqual(ask("money", "GET", "/api/shops")[0], 403)
+        self.manage(code, "pause")  # our own password still opens everything
 
 
 class ConsoleTest(ShopsCase):
