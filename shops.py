@@ -31,7 +31,7 @@ TRIAL_DAYS = 15
 CONSOLE_SESSION = 8 * 60 * 60
 CONSOLE_PASSWORD = 12
 RESET_HOURS = 24
-TERMS = "2027-01-02"  # change this when the wording of pages/terms.html changes
+TERMS = "2027-01-02.2"  # change this when the wording of pages/terms.html changes
 CODE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PAGES = {"/": "home.html", "/signup": "signup.html", "/reset": "reset.html", "/terms": "terms.html",
          "/pages.css": "pages.css", "/pages.js": "pages.js"}
