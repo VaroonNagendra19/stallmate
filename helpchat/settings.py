@@ -29,6 +29,7 @@ LEFT_OUT = {
     "password-form.currentPassword": "passwords are never in the chat", "password-form.newPassword": "passwords are never in the chat",
     "password-form.confirmPassword": "passwords are never in the chat",
     "add-cashier.name": "a login needs a password", "add-cashier.password": "a login needs a password",
+    "chat-settings.chat-key": "a key is never typed in the chat",
     "threadline-form.address": "the address works like a password", "threadline-connect.threadline-off": "ending a connection stays on its page",
     "connect-sign-in.clientId": "sign-in to Zoho", "connect-sign-in.clientSecret": "sign-in to Zoho", "connect-sign-in.code": "sign-in to Zoho",
     "connect-organization.id": "part of connecting Zoho", "connect-location.id": "part of connecting Zoho",

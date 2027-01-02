@@ -187,6 +187,11 @@ class ShopKeyTest(ChatCase):
         sent = len(self.ai.seen)
         self.post("ask/chat", {"question": "hi"}, stranger, other, expect=400)
         self.assertEqual(len(self.ai.seen), sent)
+        self.assertEqual(self.ai.seen[-1]["body"]["model"], "claude-haiku-5-5")
+        self.post("ask/key", {"smarter": True}, cashier, expect=403)
+        self.assertTrue(self.post("ask/key", {"smarter": True})["ai"]["smarter"])
+        self.say("hi", cashier)
+        self.assertEqual(self.ai.seen[-1]["body"]["model"], "claude-sonnet-5-6")
         # A key of one's own comes first, and stays one's own.
         self.key("groq", cashier)
         self.say("hi", cashier)
@@ -643,7 +648,7 @@ class KnowsEverythingTest(unittest.TestCase):
         screens = " ".join((ROOT / name).read_text() for name in ("index.html", "app.js", "stalls.js", "chat.js"))
         for words in ("Record sale", "Scan barcode", "Scan label", "Show receipt", "Today's sales", "Hold bill", "Print list", "Download everything now", "Add a product", "Upload a spreadsheet", "Download a sample file", "Move units", "Refresh all from Zoho",
                       "New stall list", "Make the Sales Order", "Use a Sales Order from Zoho", "Use this order", "Add or change stock", "Close today and continue tomorrow", "Create transfer in Zoho", "Export daily CSV",
-                      "Items sold by cashier", "Total for the period", "Record a return", "Restock", "Add cashier", "Cashier discount limit", "Download a backup", "Connect Zoho Books", "Entered in Zoho", "Add an AI key",
+                      "Items sold by cashier", "Total for the period", "Record a return", "Restock", "Add cashier", "Cashier discount limit", "Download a backup", "Connect Zoho Books", "Entered in Zoho", "Add or change the AI key",
                       "Not solved? Send to support", "These sales could not be uploaded", "Needs attention"):
             self.assertIn(words, screens, "Changed on the screen: change helpchat/topics.py too.")
             self.assertIn(words, str(topics.TOPICS))
