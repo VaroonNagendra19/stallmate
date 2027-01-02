@@ -123,7 +123,7 @@ TOPICS = [
           ["Open Zoho sync. Needs attention shows each sale and the reason. Correct it in Zoho, then press Try again.", "Refunds are not sent to Zoho. Enter them there, then press Entered in Zoho.", "Pause Zoho sync stops sending on every device until you press Resume."], "Open Zoho sync", "zoho-sync", admin=True, zoho=True),
     # help
     topic("own-ai", "Use your own AI in this chat", "ai key groq claude chatgpt gemini grok connect remove chat assistant",
-          ["Press Ask, then Connect an AI key. Choose the AI, get a key on its site and paste it. Groq and Gemini have free keys.", "The key is kept locked on the server, and nobody can see it again. Remove it in the same place.", "Without a key, Ask finds the steps by search."], "Open Checkout", "checkout"),
+          ["Press Ask, then Connect an AI key. Choose the AI, get a key on its site and paste it. Groq and Gemini have free keys.", "A key the admin connects works for everyone in the shop, and for no other shop. A cashier's own key works only for them.", "The key is kept locked on the server, and nobody can see it again. Remove it in the same place.", "Without a key, Ask finds the steps by search."], "Open Checkout", "checkout"),
     topic("chat-settings", "What the chat may do and see", "ai records data privacy allow switch off chat answers company",
           ["Open Settings, then Help chat.", "There you can stop everyone from using an own AI key, and choose if the chat may answer from the shop's records. That is off until you switch it on."], "Open Help chat", "chat-settings", admin=True),
     topic("plan", "Your plan and the free days", "plan price upgrade trial free days subscription billing expire renew pay",

@@ -69,7 +69,7 @@ def trouble_text(trouble, label):
 
 
 class Keys:
-    """Each person's AI key, beside the shop's ledger but not in it, so that no backup holds one."""
+    """The shop's AI key (the admin's, for everyone in the shop) and any person's own, beside the shop's ledger but not in it, so that no backup holds one."""
 
     def __init__(self, folder):
         self.folder, self.path, self.opened, self.lock = Path(folder), Path(folder) / "own-ai.sqlite3", None, threading.Lock()
@@ -85,6 +85,11 @@ class Keys:
         db = sqlite3.connect(self.path, timeout=10)
         db.row_factory = sqlite3.Row
         db.execute("CREATE TABLE IF NOT EXISTS keys (person TEXT PRIMARY KEY, provider TEXT, locked TEXT, trouble TEXT, day TEXT, asked INTEGER NOT NULL DEFAULT 0)")
+        if not any(column["name"] == "for_shop" for column in db.execute("PRAGMA table_info(keys)")):
+            try:
+                db.execute("ALTER TABLE keys ADD COLUMN for_shop INTEGER NOT NULL DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass  # another request added it just now
         return db
 
     def get(self, person):
@@ -97,18 +102,34 @@ class Keys:
         key = p and row["locked"] and self.box.unlock(f"key:{person}:{p['id']}", row["locked"])
         return (p, key, row["trouble"]) if key else None
 
-    def put(self, person, provider, key):
+    def shared(self):
+        """The person whose key serves the whole shop, or None. Each shop has its own file, so no other shop can reach it."""
+        if not self.path.exists():
+            return None
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT person FROM keys WHERE for_shop=1 AND locked IS NOT NULL").fetchone()
+        return row and row["person"]
+
+    def whose(self, person):
+        """Whose key this person asks with: their own, or else the shop's."""
+        return person if self.get(person) else self.shared()
+
+    def share(self, person, on):
         with closing(self.connect()) as db, db:
-            db.execute("""INSERT INTO keys (person, provider, locked) VALUES (?, ?, ?)
-                          ON CONFLICT(person) DO UPDATE SET provider=excluded.provider, locked=excluded.locked, trouble=NULL""",
-                       (person, provider, self.box.lock(f"key:{person}:{provider}", key)))
+            db.execute("UPDATE keys SET for_shop=? WHERE person=?", (int(on), person))
+
+    def put(self, person, provider, key, for_shop=False):
+        with closing(self.connect()) as db, db:
+            db.execute("""INSERT INTO keys (person, provider, locked, for_shop) VALUES (?, ?, ?, ?)
+                          ON CONFLICT(person) DO UPDATE SET provider=excluded.provider, locked=excluded.locked, for_shop=excluded.for_shop, trouble=NULL""",
+                       (person, provider, self.box.lock(f"key:{person}:{provider}", key), int(for_shop)))
 
     def remove(self, person):
         if self.path.exists():
             with closing(self.connect()) as db:
                 db.execute("PRAGMA secure_delete=ON")
                 with db:
-                    db.execute("UPDATE keys SET provider=NULL, locked=NULL, trouble=NULL WHERE person=?", (person,))
+                    db.execute("UPDATE keys SET provider=NULL, locked=NULL, trouble=NULL, for_shop=0 WHERE person=?", (person,))
 
     def note(self, person, trouble):
         with closing(self.connect()) as db, db:
@@ -118,6 +139,7 @@ class Keys:
         """Counted before asking and in one step, so two quick presses cannot pass the limit."""
         day = datetime.now(INDIA).date().isoformat()
         with closing(self.connect()) as db, db:
+            db.execute("INSERT OR IGNORE INTO keys (person) VALUES (?)", (person,))  # asks with the shop's key
             return db.execute("UPDATE keys SET asked=CASE WHEN day=? THEN asked+1 ELSE 1 END, day=? WHERE person=? AND (day IS NOT ? OR asked<?)",
                               (day, day, person, day, DAY_LIMIT)).rowcount > 0
 
@@ -168,9 +190,10 @@ class Chat:
         self.topics = topics_for(self.me)
 
     def state(self):
-        found = self.keys.get(self.user["id"])
+        whose = self.keys.whose(self.user["id"])
+        found, own = whose and self.keys.get(whose), whose == self.user["id"]
         return {"allowed": self.allowed["own"], "records": self.allowed["records"], "admin": self.me["admin"], "support": self.handler.support_by,
-                "ai": {"id": found[0]["id"], "label": found[0]["label"], "records": found[0]["records"], "trouble": found[2]} if found else None}
+                "ai": {"id": found[0]["id"], "label": found[0]["label"], "records": found[0]["records"], "trouble": found[2] if own else None, "own": own, "shop": whose == self.keys.shared()} if found else None}
 
     def answer(self, step, body):
         """`step` is what follows ./api/ask. `body` is None for a GET."""
@@ -197,6 +220,11 @@ class Chat:
         if body.get("remove") is True:  # works also when own AI is switched off
             self.keys.remove(person)
             return self.state()
+        if type(body.get("share")) is bool:
+            need(self.me["admin"], "Admin access required.", 403)
+            need(self.keys.get(person), "Connect a key first.")
+            self.keys.share(person, body["share"])
+            return self.state()
         self.may_use()
         p = next((p for p in PROVIDERS if p["id"] == body.get("provider")), None)
         need(p, "Choose which AI the key is for.")
@@ -207,7 +235,8 @@ class Chat:
         self.handler.count_attempt("own-ai-key")
         bad = ai.test_key(p, key)
         need(not bad, bad and trouble_text(bad, p["label"]))
-        self.keys.put(person, p["id"], key)
+        # The admin's key is the shop's: everyone who signs in here can ask with it. A cashier's own is only for them.
+        self.keys.put(person, p["id"], key, for_shop=self.me["admin"])
         return self.state()
 
     # ---- asking ----
@@ -216,8 +245,9 @@ class Chat:
         self.may_use()
         question = " ".join(text_of(body.get("question"), 4 * QUESTION).split())[:QUESTION]
         need(question, "Type a question first.")
-        found = self.keys.get(self.user["id"])
-        need(found, "Your AI is not connected. Add your key again.")
+        whose = self.keys.whose(self.user["id"])
+        found = whose and self.keys.get(whose)
+        need(found, "No AI key is connected. The admin can add one for everyone.")
         p, key, _ = found
         # What was said before, kept by the person's own browser. StallMate stores no chats. Another company's answers are left out:
         # they can hold records, and after a change of key this company may be one that never gets them.
@@ -248,7 +278,9 @@ class Chat:
         asked = f"<help_matches>\n{matches}\n</help_matches>\n\n{question}" if matches else question
         got = ai.ask(p, key, rules(self.topics, records, bool(makes)), [*before, ("person", asked)], [SEARCH, *makes, SUPPORT, *looks], look, log.warning)
         trouble = got.get("trouble")
-        self.keys.note(self.user["id"], None if trouble == "refused" else trouble)
+        self.keys.note(whose, None if trouble == "refused" else trouble)
+        if trouble in ("key", "credit") and whose != self.user["id"]:
+            raise Problem(502, f"The shop's {p['label']} key needs a look. Tell the admin. The search still works.")
         need(not trouble, trouble and trouble_text(trouble, p["label"]), 502)
         text, topics = tidy(got["text"], self.topics)
         # The buttons: where the figures came from, then the help's pages. Made here, never taken from what the AI wrote.

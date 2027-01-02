@@ -102,11 +102,11 @@ class HelpChatBrowserTest(unittest.TestCase):
         if width < 640:
             page.click("#ask")
         page.click("text=New chat")
-        page.click("text=Connect an AI key")
+        page.click("button:has-text('Connect an AI key')")
         self.picture(page, "3-key" + at)
         page.fill("#ask-panel form.ask-card input", KEYS["groq"])
         page.click("#ask-panel form.ask-card .primary")
-        page.wait_for_selector("text=With your own Groq key")
+        page.wait_for_selector("text=With the shop's Groq key")
         self.assertNotIn(KEYS["groq"], page.content())
         self.picture(page, "4-connected" + at)
         self.say(page, "Cashiers can give at most 10% discount")

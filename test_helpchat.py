@@ -138,7 +138,7 @@ class KeyTest(ChatCase):
     def test_each_person_has_an_own_key_and_it_goes_with_the_login(self):
         self.key()
         meena, cookie = self.cashier()
-        self.assertIsNone(self.get("ask", cookie)["ai"])
+        self.assertFalse(self.get("ask", cookie)["ai"]["own"])  # the shop's, from the admin
         self.key("claude", cookie)
         self.assertEqual([self.get("ask")["ai"]["id"], self.get("ask", cookie)["ai"]["id"]], ["groq", "claude"])
         self.post("cashiers", {"id": meena, "active": False})
@@ -171,6 +171,38 @@ class KeyTest(ChatCase):
         self.assertNotEqual(token, box.lock("card:me", text))
         changed = token[:60] + ("A" if token[60] != "A" else "B") + token[61:]
         self.assertEqual([box.unlock("card:you", token), other.unlock("card:me", token), box.unlock("card:me", changed), box.unlock("card:me", "é"), box.unlock("card:me", "")], [None] * 5)
+
+
+class ShopKeyTest(ChatCase):
+    def test_the_admins_key_serves_the_whole_shop_and_no_other(self):
+        _, cashier = self.cashier()
+        other, stranger = self.open_shop("Other shop")
+        self.post("ask/chat", {"question": "hi"}, cashier, expect=400)
+        self.assertEqual([self.key("claude")["ai"][k] for k in ("own", "shop")], [True, True])
+        self.say("hi", cashier)
+        self.assertEqual(self.ai.seen[-1]["auth"], KEYS["claude"])
+        seen = self.get("ask", cashier)
+        self.assertEqual([seen["ai"]["own"], seen["ai"]["shop"]], [False, True])
+        self.assertNotIn(KEYS["claude"], json.dumps(seen))
+        sent = len(self.ai.seen)
+        self.post("ask/chat", {"question": "hi"}, stranger, other, expect=400)
+        self.assertEqual(len(self.ai.seen), sent)
+        # A key of one's own comes first, and stays one's own.
+        self.key("groq", cashier)
+        self.say("hi", cashier)
+        self.assertEqual(self.ai.seen[-1]["auth"], KEYS["groq"])
+        self.say("hi")
+        self.assertEqual(self.ai.seen[-1]["auth"], KEYS["claude"])
+        self.post("ask/key", {"remove": True}, cashier)
+        self.assertTrue(self.get("ask", cashier)["ai"]["shop"])
+        # Only the admin decides.
+        self.post("ask/key", {"share": False}, cashier, expect=403)
+        self.post("ask/key", {"share": False})
+        self.assertIsNone(self.get("ask", cashier)["ai"])
+        self.post("ask/key", {"share": True})
+        self.say("hi", cashier)
+        self.post("ask/key", {"remove": True})
+        self.post("ask/chat", {"question": "hi"}, cashier, expect=400)
 
 
 class AskTest(ChatCase):
